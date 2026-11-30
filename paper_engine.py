@@ -983,6 +983,77 @@ def generate_daily_pnl_report(date_str: Optional[str] = None, finalize_session: 
         trade_rows_html = f"<tr><td colspan='9' style='{td_s}color:#64748b;text-align:center;'>No closed trades recorded yet for {d} ({len(day_open)} currently open).</td></tr>"
 
     lessons_html = "".join(f"<li style='margin-bottom:6px;'>{ls}</li>" for ls in summary["top_lessons"])
+
+    # Also include Options Lab (NIFTY CE/PE) P&L + itemized Groww Options charges if present
+    opt_section_html = ""
+    opt_ledger_path = DATA_DIR / "options_ledger.json"
+    if opt_ledger_path.exists():
+        try:
+            ol = json.loads(opt_ledger_path.read_text(encoding="utf-8"))
+            opt_closed = [t for t in ol.get("closed_trades", []) if t.get("date") == d]
+            if opt_closed:
+                og = round(sum(float(t["gross_pnl_inr"]) for t in opt_closed), 2)
+                on = round(sum(float(t["net_pnl_inr"]) for t in opt_closed), 2)
+                oc_brok = round(sum(float(t["charges"]["brokerage"]) for t in opt_closed), 2)
+                oc_stt = round(sum(float(t["charges"]["stt"]) for t in opt_closed), 2)
+                oc_exch = round(sum(float(t["charges"]["exchange_txn"]) for t in opt_closed), 2)
+                oc_sebi = round(sum(float(t["charges"]["sebi"]) for t in opt_closed), 2)
+                oc_ipft = round(sum(float(t["charges"]["ipft"]) for t in opt_closed), 2)
+                oc_stamp = round(sum(float(t["charges"]["stamp_duty"]) for t in opt_closed), 2)
+                oc_gst = round(sum(float(t["charges"]["gst"]) for t in opt_closed), 2)
+                oc_tot = round(sum(float(t["charges"]["total_charges"]) for t in opt_closed), 2)
+                owins = sum(1 for t in opt_closed if float(t["net_pnl_inr"]) > 0)
+                opt_color = "#059669" if on >= 0 else "#dc2626"
+                comb_net = round(net_pnl + on, 2)
+                comb_chg = round(tot_charges + oc_tot, 2)
+                comb_color = "#059669" if comb_net >= 0 else "#dc2626"
+                opt_rows = "".join(
+                    f"<tr>"
+                    f"<td style='{td_s}'><strong>{t['contract']}</strong></td>"
+                    f"<td style='{td_r}'>{t['quantity']}</td>"
+                    f"<td style='{td_s}'>&#8377;{t['entry_price']:.2f} ({t['entry_hhmm']}) &rarr; &#8377;{t['exit_price']:.2f} ({t['exit_hhmm']})</td>"
+                    f"<td style='{td_r}'>{t['hold_minutes']}m</td>"
+                    f"<td style='{td_r}'>&#8377;{t['gross_pnl_inr']:+,.2f}</td>"
+                    f"<td style='{td_r}color:#dc2626;'>-&#8377;{t['charges']['total_charges']:,.2f}</td>"
+                    f"<td style='{td_r}font-weight:700;color:{'#059669' if t['net_pnl_inr'] >= 0 else '#dc2626'};'>&#8377;{t['net_pnl_inr']:+,.2f}</td>"
+                    f"<td style='{td_s}'>{t['exit_reason']}</td>"
+                    f"</tr>"
+                    for t in opt_closed
+                )
+                opt_section_html = f"""
+    <div style="margin:20px 0;padding:14px;background:#f0fdf4;border:1px solid #bbf7d0;border-radius:8px;">
+      <strong>Combined Session {sess_num} Net P&amp;L (Equity MIS + NIFTY Options):</strong>
+      <span style="font-size:16px;font-weight:700;color:{comb_color};margin-left:8px;">&#8377;{comb_net:+,.2f}</span>
+      <span style="font-size:12px;color:#475569;margin-left:10px;">(Total Combined Charges: -&#8377;{comb_chg:,.2f})</span>
+    </div>
+
+    <h3 style="margin:18px 0 8px 0;font-size:14px;color:#0f172a;">Options Lab (NIFTY CE/PE &bull; &#8377;10,000) &mdash; {len(opt_closed)} Trades ({owins}W/{len(opt_closed)-owins}L) | Net <span style="color:{opt_color};">&#8377;{on:+,.2f}</span></h3>
+    <table style="width:100%;border-collapse:collapse;margin-bottom:14px;">
+      <thead>
+        <tr><th style="{th_s}">Groww NSE Options Charge</th><th style="{th_s}">Rate / Basis</th><th style="{th_r}">Amount (&#8377;)</th></tr>
+      </thead>
+      <tbody>
+        <tr><td style="{td_s}">Groww Options Brokerage</td><td style="{td_s}">&#8377;20 flat &times; 2 legs/trade</td><td style="{td_r}">&#8377;{oc_brok:,.2f}</td></tr>
+        <tr><td style="{td_s}">STT (Options)</td><td style="{td_s}">0.10% on Sell premium</td><td style="{td_r}">&#8377;{oc_stt:,.2f}</td></tr>
+        <tr><td style="{td_s}">NSE Exchange Txn (Options)</td><td style="{td_s}">0.03503% on Premium turnover</td><td style="{td_r}">&#8377;{oc_exch:,.2f}</td></tr>
+        <tr><td style="{td_s}">SEBI + NSE IPFT + Stamp Duty</td><td style="{td_s}">0.0001% + 0.0005% + 0.003% buy</td><td style="{td_r}">&#8377;{(oc_sebi+oc_ipft+oc_stamp):,.2f}</td></tr>
+        <tr><td style="{td_s}">GST</td><td style="{td_s}">18% on (Brokerage + Exch + SEBI + IPFT)</td><td style="{td_r}">&#8377;{oc_gst:,.2f}</td></tr>
+        <tr style="background:#f1f5f9;font-weight:700;"><td style="{td_s}" colspan="2">Total Options Charges (Gross &#8377;{og:+,.2f} &rarr; Net &#8377;{on:+,.2f})</td><td style="{td_r}color:#dc2626;">&#8377;{oc_tot:,.2f}</td></tr>
+      </tbody>
+    </table>
+
+    <table style="width:100%;border-collapse:collapse;margin-bottom:18px;">
+      <thead>
+        <tr>
+          <th style="{th_s}">Contract</th><th style="{th_r}">Qty</th><th style="{th_s}">Entry &rarr; Exit (IST)</th>
+          <th style="{th_r}">Hold</th><th style="{th_r}">Gross</th><th style="{th_r}">Charges</th><th style="{th_r}">Net P&amp;L</th><th style="{th_s}">Exit Reason</th>
+        </tr>
+      </thead>
+      <tbody>{opt_rows}</tbody>
+    </table>"""
+        except Exception:
+            pass
+
     html_text = f"""<!DOCTYPE html>
 <html>
 <body style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#111827;background:#f8fafc;padding:16px;">
@@ -1046,7 +1117,7 @@ def generate_daily_pnl_report(date_str: Optional[str] = None, finalize_session: 
       </thead>
       <tbody>{trade_rows_html}</tbody>
     </table>
-
+    {opt_section_html}
     <h3 style="margin:18px 0 8px 0;font-size:14px;color:#0f172a;">Adaptive Learning Takeaways (30-Session Tracker)</h3>
     <ul style="margin:0;padding-left:18px;font-size:13px;color:#334155;">{lessons_html}</ul>
 

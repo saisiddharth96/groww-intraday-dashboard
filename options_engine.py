@@ -62,7 +62,8 @@ STARTING_CAPITAL_INR = 10000.0
 MAX_LOSS_PCT = 5.0
 MAX_PROFIT_PCT = 10.0
 MAX_CONCURRENT_OPT_TRADES = 1  # Keep risk tight on ₹10k options capital
-MAX_OPT_TRADES_PER_DAY = 6
+MAX_OPT_TRADES_PER_DAY = 10
+COOLDOWN_AFTER_LOSS_MIN = 5
 DAILY_LOSS_STOP_INR = 500.0
 
 NSE_HEADERS = {
@@ -638,6 +639,14 @@ def enter_option_paper_trade(allow_closed: bool = False, prefer_type: Optional[s
         return {"entered": None, "skipped_reason": f"Options daily loss cap hit (₹{today_net:.2f})."}
     if len(today_closed) >= MAX_OPT_TRADES_PER_DAY:
         return {"entered": None, "skipped_reason": "Max option trades per day reached."}
+
+    # 5-minute cooldown after a losing option trade to avoid churning into chop
+    if today_closed:
+        last_cl = today_closed[-1]
+        if float(last_cl.get("net_pnl_inr", 0.0)) < 0 and last_cl.get("exit_time_iso"):
+            mins_since = (now - dt.datetime.fromisoformat(last_cl["exit_time_iso"])).total_seconds() / 60.0
+            if mins_since < COOLDOWN_AFTER_LOSS_MIN:
+                return {"entered": None, "skipped_reason": f"Post-loss cooldown ({mins_since:.1f}m / {COOLDOWN_AFTER_LOSS_MIN}m)."}
 
     scan = scan_options_setups(capital_inr=ledger["current_cash_inr"], symbol="NIFTY")
     picks = scan["top_picks"]
