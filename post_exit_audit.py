@@ -43,6 +43,12 @@ DEFAULT_EXIT_POLICY: Dict[str, Any] = {
     "ema_exit_min_roi_pct": 4.0,        # Bounded [3.0, 7.0]
     "ema_confirm_bars": 2,              # Bounded [2, 4]
     "peak_exit_giveback_pct": 3.0,      # Bounded [2.0, 5.0]
+    "options_policy": {
+        "breakeven_trigger_roi_pct": 5.0,   # Bounded [4.0, 8.0]
+        "trail_giveback_pct": 2.5,          # Bounded [1.8, 5.0] once peak_roi >= 10%
+        "peak_exit_min_roi_pct": 6.0,       # Bounded [5.0, 9.0]
+        "peak_exit_giveback_pct": 3.0,      # Bounded [2.0, 5.5]
+    },
     "stats": {
         "total_audited": 0,
         "premature_exits": 0,
@@ -51,6 +57,13 @@ DEFAULT_EXIT_POLICY: Dict[str, Any] = {
         "by_reason": {},
     },
 }
+
+
+def load_options_exit_policy() -> Dict[str, Any]:
+    pol = load_exit_policy()
+    opt_p = dict(DEFAULT_EXIT_POLICY["options_policy"])
+    opt_p.update(pol.get("options_policy") or {})
+    return opt_p
 
 
 def load_exit_policy() -> Dict[str, Any]:
@@ -271,11 +284,18 @@ def audit_option_exits_for_date(date_str: Optional[str] = None) -> Dict[str, Any
         return {"date": d, "audited": [], "lessons": []}
 
     policy = load_exit_policy()
+    opt_pol = dict(DEFAULT_EXIT_POLICY["options_policy"])
+    opt_pol.update(policy.get("options_policy") or {})
+    existing_log = json.loads(EXIT_AUDIT_PATH.read_text(encoding="utf-8")) if EXIT_AUDIT_PATH.exists() else []
+    already_ids = {row["trade_id"] for row in existing_log}
+
     audits = []
     lessons = []
     premature_cnt = good_cnt = neutral_cnt = 0
 
     for tr in day_closed:
+        if tr["id"] in already_ids:
+            continue
         ex_hh = tr["exit_hhmm"]
         is_ce = tr.get("option_type", "CE") == "CE"
         delta = 0.52 if tr.get("moneyness") == "ATM" else 0.35
@@ -311,18 +331,35 @@ def audit_option_exits_for_date(date_str: Optional[str] = None) -> Dict[str, Any
         if fav_spot_pts >= 35.0 and end_spot_diff > 10.0:
             outcome = "PREMATURE_EXIT"
             premature_cnt += 1
+            policy["stats"]["premature_exits"] += 1
+            if reason in ("TRAILING_BE_STOP", "TRAILING_STOP"):
+                opt_pol["breakeven_trigger_roi_pct"] = round(min(8.0, float(opt_pol["breakeven_trigger_roi_pct"]) + 0.5), 2)
+            elif reason == "TRAILING_PROFIT_10PCT+":
+                opt_pol["trail_giveback_pct"] = round(min(5.0, float(opt_pol["trail_giveback_pct"]) + 0.4), 2)
+            elif reason == "OPTIMAL_PEAK_EXIT":
+                opt_pol["peak_exit_giveback_pct"] = round(min(5.5, float(opt_pol["peak_exit_giveback_pct"]) + 0.4), 2)
+                opt_pol["peak_exit_min_roi_pct"] = round(min(9.0, float(opt_pol["peak_exit_min_roi_pct"]) + 0.4), 2)
             note = f"NIFTY moved +{fav_spot_pts:.1f} pts favorably after exit (est. +₹{est_missed_inr:.0f} missed on {tr['contract']})"
         elif adv_spot_pts >= 25.0 or end_spot_diff <= -10.0:
             outcome = "GOOD_EXIT_LOSS_AVOIDED"
             good_cnt += 1
+            policy["stats"]["good_exits_loss_avoided"] += 1
+            if reason == "TRAILING_PROFIT_10PCT+":
+                opt_pol["trail_giveback_pct"] = round(max(1.8, float(opt_pol["trail_giveback_pct"]) - 0.2), 2)
+            elif reason == "OPTIMAL_PEAK_EXIT":
+                opt_pol["peak_exit_giveback_pct"] = round(max(2.0, float(opt_pol["peak_exit_giveback_pct"]) - 0.2), 2)
             note = f"NIFTY dropped -{adv_spot_pts:.1f} pts after exit (est. ₹{est_avoided_inr:.0f} loss avoided on {tr['contract']})"
         else:
             outcome = "NEUTRAL_EXIT"
             neutral_cnt += 1
+            policy["stats"]["neutral_exits"] += 1
             note = f"NIFTY drifted {end_spot_diff:+.1f} pts into 15:15 close"
 
-        audits.append({
+        policy["stats"]["total_audited"] += 1
+        row = {
             "trade_id": tr["id"],
+            "date": d,
+            "asset_class": "OPTIONS_FNO",
             "contract": tr["contract"],
             "exit_hhmm": ex_hh,
             "exit_price": ex_px,
@@ -336,7 +373,14 @@ def audit_option_exits_for_date(date_str: Optional[str] = None) -> Dict[str, Any
             "est_avoided_inr": est_avoided_inr,
             "outcome": outcome,
             "note": note,
-        })
+        }
+        audits.append(row)
+        existing_log.insert(0, row)
+
+    policy["options_policy"] = opt_pol
+    policy["updated_at_ist"] = now_ist().strftime("%Y-%m-%d %H:%M:%S IST")
+    save_exit_policy(policy)
+    EXIT_AUDIT_PATH.write_text(json.dumps(existing_log[:300], indent=2), encoding="utf-8")
 
     if premature_cnt > good_cnt:
         summary_lesson = (

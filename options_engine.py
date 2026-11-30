@@ -44,6 +44,7 @@ for _srv in (PLUGIN_SERVER, LOCAL_PLUGIN_SERVER):
 
 from groww_client import IST, market_status_ist, now_ist
 import ml_model
+import post_exit_audit
 
 # Official 2026 NSE Index Lot Sizes (verified from Groww F&O instruments master)
 LOT_SIZES = {
@@ -565,17 +566,24 @@ def manage_open_option_trades(force_close_reason: Optional[str] = None) -> Dict[
         peak_roi = round(max(float(tr.get("peak_roi_pct", roi_pct)), roi_pct), 2)
         tr["peak_roi_pct"] = peak_roi
 
-        # +10% TRAILING PROFIT FLOOR: never axe an option runner at +10%! Lock max(10%, peak - 2.5%)
+        # Read learned option exit policy dynamically (adapted from post-exit counterfactual audits)
+        opol = post_exit_audit.load_options_exit_policy()
+        opt_trail_gb = float(opol.get("trail_giveback_pct", 2.5))
+        opt_be_trig = float(opol.get("breakeven_trigger_roi_pct", 5.0))
+        opt_peak_min = float(opol.get("peak_exit_min_roi_pct", 6.0))
+        opt_peak_gb = float(opol.get("peak_exit_giveback_pct", 3.0))
+
+        # +10% TRAILING PROFIT FLOOR: never axe an option runner at +10%! Lock max(10%, peak - learned_giveback)
         if peak_roi >= MAX_PROFIT_PCT:
-            floor_roi = round(max(MAX_PROFIT_PCT, peak_roi - 2.5), 2)
+            floor_roi = round(max(MAX_PROFIT_PCT, peak_roi - opt_trail_gb), 2)
             tr["trailing_floor_roi_pct"] = floor_roi
             floor_pts = ((floor_roi / 100.0) * float(tr["lot_cost_inr"]) + est_chg) / max(qty, 1)
             new_sl = round_tick(entry_px + floor_pts, tick=0.05, down=True)
             if new_sl > float(tr["stop_loss"]):
                 tr["stop_loss"] = new_sl
             tr["trailing_active"] = True
-        # Breakeven trail once option net gain reaches +5%
-        elif peak_roi >= 5.0 and float(tr["stop_loss"]) < entry_px:
+        # Breakeven trail once option net gain reaches learned breakeven_trigger_roi_pct
+        elif peak_roi >= opt_be_trig and float(tr["stop_loss"]) < entry_px:
             be = round_tick(entry_px + (est_chg / qty) + 0.10, tick=0.05, down=False)
             if be < ltp:
                 tr["stop_loss"] = be
@@ -594,8 +602,8 @@ def manage_open_option_trades(force_close_reason: Optional[str] = None) -> Dict[
                     reason = "TRAILING_BE_STOP" if tr.get("trailing_active") else "STOP_LOSS"
             elif hhmm >= "15:15":
                 reason = "MIS_1515_FLAT_BY"
-            # Smart optimal exit on momentum exhaustion: profitable (>= +6% net ROI) & gave back >= 3.0% from peak
-            elif roi_pct >= 6.0 and (peak_roi - roi_pct) >= 3.0 and elapsed >= 10:
+            # Smart optimal exit using learned option exit policy
+            elif roi_pct >= opt_peak_min and (peak_roi - roi_pct) >= opt_peak_gb and elapsed >= 10:
                 reason = "OPTIMAL_PEAK_EXIT"
 
         if reason:
