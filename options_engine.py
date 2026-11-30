@@ -253,6 +253,21 @@ def scan_options_setups(capital_inr: float = STARTING_CAPITAL_INR, symbol: str =
     elif pcr <= 0.85:
         bull_score -= 1
 
+    # Blend today's pre-market global/GIFT NIFTY opening lean during first 45 min (09:15-10:00 IST)
+    try:
+        import premarket_engine as _pm
+        now_ist_dt = dt.datetime.now(IST)
+        if "09:15" <= now_ist_dt.strftime("%H:%M") <= "10:00":
+            pm_brief = _pm.get_cached_brief(max_age_minutes=240)
+            if pm_brief.get("date") == now_ist_dt.strftime("%Y-%m-%d"):
+                pm_sc = float(pm_brief.get("composite_score", 0.0))
+                if pm_sc >= 0.30:
+                    bull_score += 1
+                elif pm_sc <= -0.30:
+                    bull_score -= 1
+    except Exception:
+        pass
+
     if bull_score >= 2:
         bias = "BULLISH_CE"
     elif bull_score <= -2:

@@ -444,6 +444,23 @@
 
     <!-- TAB 4: LIVE NEWS & SENTIMENT -->
     <main id="tab-news" class="tab-panel">
+      <div class="panel" style="margin-bottom: 16px;">
+        <div class="panel-head">
+          <div>
+            <h2>Pre-Market &amp; Global Cues (Ready Before 09:15 IST)</h2>
+            <p class="muted" id="pmSummaryLine">Overnight US close, live Asia (Nikkei/Hang Seng/KOSPI), GIFT NIFTY, Crude, USD/INR, US 10Y &amp; India VIX</p>
+          </div>
+          <div style="display:flex; gap:8px; align-items:center;">
+            <span class="tag" id="pmRegimePill">Regime: —</span>
+            <button class="btn btn-ghost" id="btnRefreshPremarket">↻ Refresh Global Cues</button>
+          </div>
+        </div>
+        <div class="det-body" style="padding-top:8px;">
+          <div class="mini-stats" id="pmQuotesGrid" style="grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));"></div>
+          <div class="muted" id="pmNotesLine" style="margin-top:10px; font-size:0.86rem;"></div>
+        </div>
+      </div>
+
       <div class="panel">
         <div class="panel-head">
           <div>

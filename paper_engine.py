@@ -462,6 +462,22 @@ def _quick_candidate_analyze(
     except Exception:
         pass
 
+    # Incorporate today's pre-market opening bias (US close, Asia, GIFT NIFTY, Crude/USDINR/VIX)
+    pm_adj = 0.0
+    try:
+        import premarket_engine as _pm
+        pm_brief = _pm.get_cached_brief(max_age_minutes=240)
+        if pm_brief.get("date") == dt.datetime.now(IST).strftime("%Y-%m-%d") and cur_hhmm <= "11:00":
+            pm_score = float(pm_brief.get("composite_score", 0.0))
+            pm_adj = round(pm_score * 0.6, 3)
+            if sym in (pm_brief.get("bullish_watchlist") or []):
+                pm_adj += 0.35
+                tags.append("OVERNIGHT_CATALYST")
+            elif sym in (pm_brief.get("bearish_watchlist") or []):
+                pm_adj -= 0.6
+    except Exception:
+        pass
+
     score = (
         w["setup_vwap_momentum"] * 1.0
         + (w["setup_orb_breakout"] if "ORB_LONG" in tags else 0.0)
@@ -473,6 +489,7 @@ def _quick_candidate_analyze(
         + w["charge_efficiency"] * (1.0 - charge_ratio)
         + hist_adj
         + news_sent * 0.8
+        + pm_adj
     )
 
     # Build ML feature vector and predict calibrated win probability BEFORE entry!

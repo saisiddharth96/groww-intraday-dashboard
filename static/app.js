@@ -770,6 +770,62 @@ function renderNews(d) {
 const btnNews = document.getElementById("btnRefreshNews");
 if (btnNews) btnNews.addEventListener("click", () => loadNews(true));
 
+async function loadPremarket(forceRefresh = false) {
+  const btn = document.getElementById("btnRefreshPremarket");
+  if (btn) btn.disabled = true;
+  try {
+    const r = await fetch(`/api/premarket?refresh=${forceRefresh ? "true" : "false"}`);
+    const d = await r.json();
+    if (d.error) return;
+    renderPremarket(d);
+  } catch (e) {
+    console.warn("Premarket fetch error:", e);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+function renderPremarket(d) {
+  const pill = document.getElementById("pmRegimePill");
+  if (pill) {
+    const sc = Number(d.composite_score || 0);
+    pill.textContent = `${d.regime || "NEUTRAL"} (${sc >= 0 ? "+" : ""}${sc.toFixed(2)}) • Lean: ${d.options_open_lean || "NEUTRAL"}`;
+    pill.className = "tag " + (sc >= 0.12 ? "tag-green" : sc <= -0.12 ? "tag-amber" : "");
+  }
+  const sum = document.getElementById("pmSummaryLine");
+  if (sum && d.updated_at_ist) {
+    const gn = d.gift_nifty || {};
+    sum.textContent = `Updated ${d.updated_at_ist} • GIFT NIFTY: ${gn.direction || "—"} • ${d.total_overnight_headlines || 0} overnight headlines`;
+  }
+  const grid = document.getElementById("pmQuotesGrid");
+  if (grid) {
+    const q = d.quotes || {};
+    const keys = ["sp500", "nasdaq", "nikkei", "hangseng", "brent", "usdinr", "us10y", "india_vix"];
+    grid.innerHTML = keys.filter((k) => q[k]).map((k) => {
+      const v = q[k];
+      const cls = v.change_pct >= 0 ? "pos" : "neg";
+      const s = v.change_pct >= 0 ? "+" : "";
+      return `
+        <div class="mini-stat">
+          <span>${v.label}</span>
+          <strong>${Number(v.price).toLocaleString("en-IN", { maximumFractionDigits: 2 })} <span class="${cls}">(${s}${v.change_pct}%)</span></strong>
+        </div>
+      `;
+    }).join("");
+  }
+  const notes = document.getElementById("pmNotesLine");
+  if (notes) {
+    const parts = [];
+    if ((d.sector_notes || []).length) parts.push("Sector Cues: " + d.sector_notes.join(" • "));
+    if ((d.bullish_watchlist || []).length) parts.push("🟢 Overnight Bullish: " + d.bullish_watchlist.join(", "));
+    if ((d.bearish_watchlist || []).length) parts.push("🔴 Caution: " + d.bearish_watchlist.join(", "));
+    notes.textContent = parts.join("   |   ");
+  }
+}
+
+const btnPm = document.getElementById("btnRefreshPremarket");
+if (btnPm) btnPm.addEventListener("click", () => loadPremarket(true));
+
 // Boot & Real-Time Auto-Refresh Loops
 updateISTClock();
 setInterval(updateISTClock, 1000);
@@ -777,8 +833,8 @@ setInterval(updateISTClock, 1000);
 setInterval(() => { loadPaper(true); loadOptions(false); }, 15000);
 // Live Groww Cash & Open Positions: every 60 seconds
 setInterval(() => loadAccount(), 60000);
-// Live News & Sentiment: every 3 minutes
-setInterval(() => loadNews(false), 180000);
+// Live News & Pre-Market Global Cues: every 3 minutes
+setInterval(() => { loadNews(false); loadPremarket(false); }, 180000);
 // Fresh NIFTY 500 MIS Picks + Option Chain scan: every 3 minutes while market is open
 setInterval(() => {
   if (state.account?.market_status?.is_open) {
@@ -788,5 +844,5 @@ setInterval(() => {
 }, 180000);
 (async () => {
   await loadAccount();
-  await Promise.all([loadPicks(false), loadPaper(true), loadOptions(false), loadNews(false)]);
+  await Promise.all([loadPicks(false), loadPaper(true), loadOptions(false), loadNews(false), loadPremarket(false)]);
 })();

@@ -146,6 +146,7 @@ def _handle_command(cmd_text: str, chat_id: str) -> None:
             "/status — Live Equity + Options P&amp;L &amp; open trades\n"
             "/picks — Top live NIFTY 500 MIS &amp; NIFTY CE/PE setups\n"
             "/news — Latest breaking Indian market &amp; Telegram news\n"
+            "/premarket — Global cues, GIFT NIFTY, Crude/USDINR &amp; opening bias\n"
             "/pause — Emergency pause autonomous entries\n"
             "/resume — Resume autonomous entries\n"
             "/flatten — Close all open paper equity &amp; option positions",
@@ -155,6 +156,10 @@ def _handle_command(cmd_text: str, chat_id: str) -> None:
         send_alert(_format_status(), chat_id=chat_id)
     elif cmd == "/news":
         send_alert(_format_news(), chat_id=chat_id)
+    elif cmd == "/premarket":
+        import premarket_engine
+        brief = premarket_engine.run_premarket_brief(force_news_refresh=True)
+        send_alert(premarket_engine.format_telegram_briefing(brief), chat_id=chat_id)
     elif cmd == "/picks":
         send_alert(_format_picks(), chat_id=chat_id)
     elif cmd == "/pause":

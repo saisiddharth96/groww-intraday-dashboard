@@ -391,6 +391,17 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                 self._send_json({"error": str(e)}, status=500)
             return
 
+        if parsed.path == "/api/premarket":
+            qs = parse_qs(parsed.query)
+            refresh = qs.get("refresh", ["false"])[0].lower() == "true"
+            try:
+                import premarket_engine
+                brief = premarket_engine.run_premarket_brief(force_news_refresh=refresh) if refresh else premarket_engine.get_cached_brief()
+                self._send_json(brief)
+            except Exception as e:
+                self._send_json({"error": str(e)}, status=500)
+            return
+
         if parsed.path == "/api/quote":
             qs = parse_qs(parsed.query)
             sym = (qs.get("symbol", [""])[0] or "").strip().upper()
@@ -497,6 +508,8 @@ def _background_paper_monitor() -> None:
 
     last_auto_entry_ts = 0.0
     last_news_ts = 0.0
+    last_overnight_news_ts = 0.0
+    premarket_sent_date = None
     eod_sent_date = None
     seen_news_alerts = set()
 
@@ -507,10 +520,25 @@ def _background_paper_monitor() -> None:
             today = now.strftime("%Y-%m-%d")
             hhmm = now.strftime("%H:%M")
 
-            # Refresh Indian market + Telegram news every 5 minutes during market hours
+            # Refresh Indian market + Telegram news every 5 min during market hours,
+            # and every 30 min overnight so we never miss after-hours / global catalysts!
             if ms["is_open"] and (time.time() - last_news_ts) >= 300:
                 news_engine.fetch_all_news(force_refresh=True)
                 last_news_ts = time.time()
+            elif (not ms["is_open"]) and (time.time() - last_overnight_news_ts) >= 1800:
+                news_engine.fetch_all_news(force_refresh=True)
+                last_overnight_news_ts = time.time()
+
+            # Pre-Market Intelligence Brief at 08:45 IST (Mon-Fri, 30 min before 09:15 open):
+            # Scans US close, live Asia (Nikkei/HSI/KOSPI), GIFT NIFTY cues, Crude/USDINR/US10Y/VIX & overnight news!
+            if now.weekday() < 5 and "08:45" <= hhmm <= "09:14" and premarket_sent_date != today:
+                try:
+                    import premarket_engine
+                    brief = premarket_engine.run_premarket_brief(force_news_refresh=True)
+                    telegram_bot.send_alert(premarket_engine.format_telegram_briefing(brief))
+                    premarket_sent_date = today
+                except Exception:
+                    pass
 
             if ms["is_open"]:
                 with PAPER_LOCK:
