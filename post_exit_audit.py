@@ -237,8 +237,136 @@ def audit_exits_for_date(date_str: Optional[str] = None, session: Optional[Groww
     }
 
 
+def audit_option_exits_for_date(date_str: Optional[str] = None) -> Dict[str, Any]:
+    """Post-exit counterfactual audit for NIFTY CE/PE option trades using NIFTY 5m spot follow-through."""
+    import urllib.parse
+    import urllib.request
+    import datetime as dt
+    from groww_client import IST
+
+    d = date_str or now_ist().strftime("%Y-%m-%d")
+    opt_path = DATA_DIR / "options_ledger.json"
+    if not opt_path.exists():
+        return {"date": d, "audited": [], "lessons": []}
+
+    ol = json.loads(opt_path.read_text(encoding="utf-8"))
+    day_closed = [t for t in ol.get("closed_trades", []) if t.get("date") == d and t.get("exit_hhmm", "15:15") < "15:10"]
+    if not day_closed:
+        return {"date": d, "audited": [], "lessons": []}
+
+    # Fetch NIFTY 5m intraday bars for date `d`
+    url = f"https://query1.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote('^NSEI')}?interval=5m&range=5d&includePrePost=false"
+    raw = json.loads(urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"}), timeout=12).read().decode())
+    res = raw["chart"]["result"][0]
+    q = res["indicators"]["quote"][0]
+    spot_bars = []
+    for ts, h, l, c in zip(res.get("timestamp") or [], q.get("high") or [], q.get("low") or [], q.get("close") or []):
+        if c is None:
+            continue
+        t = dt.datetime.fromtimestamp(ts, tz=IST)
+        if t.strftime("%Y-%m-%d") == d and "09:15" <= t.strftime("%H:%M") <= "15:15":
+            spot_bars.append({"hhmm": t.strftime("%H:%M"), "high": float(h or c), "low": float(l or c), "close": float(c)})
+
+    if not spot_bars:
+        return {"date": d, "audited": [], "lessons": []}
+
+    policy = load_exit_policy()
+    audits = []
+    lessons = []
+    premature_cnt = good_cnt = neutral_cnt = 0
+
+    for tr in day_closed:
+        ex_hh = tr["exit_hhmm"]
+        is_ce = tr.get("option_type", "CE") == "CE"
+        delta = 0.52 if tr.get("moneyness") == "ATM" else 0.35
+        qty = int(tr["quantity"])
+        ex_px = float(tr["exit_price"])
+        reason = tr.get("exit_reason", "EXIT")
+
+        # Find spot at exit bar and all bars after exit up to 15:15 IST
+        at_or_before = [b for b in spot_bars if b["hhmm"] <= ex_hh]
+        after = [b for b in spot_bars if b["hhmm"] > ex_hh]
+        if not at_or_before or not after:
+            continue
+
+        spot_at_exit = at_or_before[-1]["close"]
+        spot_max = max(b["high"] for b in after)
+        spot_min = min(b["low"] for b in after)
+        spot_1515 = after[-1]["close"]
+
+        if is_ce:
+            fav_spot_pts = max(0.0, spot_max - spot_at_exit)
+            adv_spot_pts = max(0.0, spot_at_exit - spot_min)
+            end_spot_diff = spot_1515 - spot_at_exit
+        else:
+            fav_spot_pts = max(0.0, spot_at_exit - spot_min)
+            adv_spot_pts = max(0.0, spot_max - spot_at_exit)
+            end_spot_diff = spot_at_exit - spot_1515
+
+        est_missed_opt_pts = round(fav_spot_pts * delta, 2)
+        est_avoided_opt_pts = round(adv_spot_pts * delta, 2)
+        est_missed_inr = round(est_missed_opt_pts * qty, 2)
+        est_avoided_inr = round(est_avoided_opt_pts * qty, 2)
+
+        if fav_spot_pts >= 35.0 and end_spot_diff > 10.0:
+            outcome = "PREMATURE_EXIT"
+            premature_cnt += 1
+            note = f"NIFTY moved +{fav_spot_pts:.1f} pts favorably after exit (est. +₹{est_missed_inr:.0f} missed on {tr['contract']})"
+        elif adv_spot_pts >= 25.0 or end_spot_diff <= -10.0:
+            outcome = "GOOD_EXIT_LOSS_AVOIDED"
+            good_cnt += 1
+            note = f"NIFTY dropped -{adv_spot_pts:.1f} pts after exit (est. ₹{est_avoided_inr:.0f} loss avoided on {tr['contract']})"
+        else:
+            outcome = "NEUTRAL_EXIT"
+            neutral_cnt += 1
+            note = f"NIFTY drifted {end_spot_diff:+.1f} pts into 15:15 close"
+
+        audits.append({
+            "trade_id": tr["id"],
+            "contract": tr["contract"],
+            "exit_hhmm": ex_hh,
+            "exit_price": ex_px,
+            "net_pnl_inr": tr["net_pnl_inr"],
+            "exit_reason": reason,
+            "spot_at_exit": round(spot_at_exit, 2),
+            "spot_1515": round(spot_1515, 2),
+            "fav_spot_pts": round(fav_spot_pts, 1),
+            "adv_spot_pts": round(adv_spot_pts, 1),
+            "est_missed_inr": est_missed_inr,
+            "est_avoided_inr": est_avoided_inr,
+            "outcome": outcome,
+            "note": note,
+        })
+
+    if premature_cnt > good_cnt:
+        summary_lesson = (
+            f"[OPTIONS POST-EXIT {d}] {premature_cnt} premature vs {good_cnt} good exits: NIFTY trended higher into 15:15 IST — "
+            f"letting +10%+ trailing profit floor breathe instead of hard-capping/tight trailing captures bigger trend moves."
+        )
+    else:
+        summary_lesson = (
+            f"[OPTIONS POST-EXIT {d}] {good_cnt} good exits (loss avoided) vs {premature_cnt} premature exits: "
+            f"protective -5% / trailing stops prevented drawdown during intraday pullbacks."
+        )
+    lessons.append(summary_lesson)
+    ol.setdefault("lessons", []).insert(0, summary_lesson)
+    ol["lessons"] = ol["lessons"][:30]
+    opt_path.write_text(json.dumps(ol, indent=2), encoding="utf-8")
+
+    return {
+        "date": d,
+        "summary": {"audited": len(audits), "premature": premature_cnt, "good_loss_avoided": good_cnt, "neutral": neutral_cnt},
+        "lesson": summary_lesson,
+        "audits": audits,
+    }
+
+
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description="End-of-Day Post-Exit Counterfactual Audit")
     p.add_argument("--date", help="Date YYYY-MM-DD (default today IST)")
+    p.add_argument("--options", action="store_true", help="Run post-exit audit on Options Lab trades")
     args = p.parse_args()
-    print(json.dumps(audit_exits_for_date(args.date), indent=2))
+    if args.options:
+        print(json.dumps(audit_option_exits_for_date(args.date), indent=2))
+    else:
+        print(json.dumps(audit_exits_for_date(args.date), indent=2))

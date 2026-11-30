@@ -56,16 +56,16 @@ from scanner_engine import (
     round_tick,
 )
 
-STARTING_CAPITAL_INR = 10000.0
+STARTING_CAPITAL_INR = 20000.0
 TARGET_SESSIONS = 30
 MAX_HOLD_MINUTES = 0            # 0 = no 60m hard exit; always flat same day by 15:15 IST
 MIN_TARGET_HOLD_MINUTES = 15
 MAX_CONCURRENT_TRADES = 3
 MAX_TRADES_PER_DAY = 12
 MAX_LOSS_PCT_PER_TRADE = 5.0    # Hard cap: never lose > 5% of trade margin (or 5% of capital)
-MAX_PROFIT_PCT_PER_TRADE = 10.0 # Hard cap: take profit at <= 10% of trade margin
-MAX_RISK_PER_TRADE_INR = 220.0  # Also bounded by 5% of margin deployed per trade
-DAILY_LOSS_STOP_INR = 500.0     # 5.0% daily circuit breaker
+MAX_PROFIT_PCT_PER_TRADE = 10.0 # +10% trailing profit floor (let winners run!)
+MAX_RISK_PER_TRADE_INR = 450.0  # Bounded by 5% of margin deployed per trade on ₹20k capital
+DAILY_LOSS_STOP_INR = 1000.0    # 5.0% daily circuit breaker on ₹20k capital
 CASH_BUFFER_PCT = 0.08
 
 
@@ -849,6 +849,7 @@ def generate_daily_pnl_report(date_str: Optional[str] = None, finalize_session: 
         mark_and_manage_open_trades(session, force_close_reason="EOD_1515_CLOSE")
         try:
             post_exit_audit.audit_exits_for_date(date_str or now_ist().strftime("%Y-%m-%d"), session=session)
+            post_exit_audit.audit_option_exits_for_date(date_str or now_ist().strftime("%Y-%m-%d"))
         except Exception:
             pass
 

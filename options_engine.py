@@ -58,13 +58,13 @@ YAHOO_INDEX_MAP = {
     "BANKNIFTY": "^NSEBANK",
 }
 
-STARTING_CAPITAL_INR = 10000.0
+STARTING_CAPITAL_INR = 20000.0
 MAX_LOSS_PCT = 5.0
 MAX_PROFIT_PCT = 10.0
-MAX_CONCURRENT_OPT_TRADES = 1  # Keep risk tight on ₹10k options capital
+MAX_CONCURRENT_OPT_TRADES = 2  # Up to 2 concurrent NIFTY option slots on ₹20k capital
 MAX_OPT_TRADES_PER_DAY = 10
 COOLDOWN_AFTER_LOSS_MIN = 5
-DAILY_LOSS_STOP_INR = 500.0
+DAILY_LOSS_STOP_INR = 1000.0
 
 NSE_HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
