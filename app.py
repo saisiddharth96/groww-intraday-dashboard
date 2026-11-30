@@ -34,6 +34,12 @@ for _srv in (PLUGIN_SERVER, LOCAL_PLUGIN_SERVER):
         sys.path.insert(0, str(_srv))
 
 from groww_client import GrowwSession, live_orders_enabled, market_status_ist, now_ist, sanitize_json
+from options_engine import (
+    close_opt_trade_by_id,
+    enter_option_paper_trade,
+    get_options_dashboard_state,
+    manage_open_option_trades,
+)
 from paper_engine import (
     close_trade_by_id,
     enter_new_quick_trades,
@@ -340,6 +346,16 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                 self._send_json({"error": str(e)}, status=500)
             return
 
+        if parsed.path == "/api/options/status":
+            qs = parse_qs(parsed.query)
+            refresh = qs.get("refresh", ["false"])[0].lower() == "true"
+            try:
+                with PAPER_LOCK:
+                    self._send_json(get_options_dashboard_state(refresh_scan=refresh))
+            except Exception as e:
+                self._send_json({"error": str(e)}, status=500)
+            return
+
         if parsed.path == "/api/quote":
             qs = parse_qs(parsed.query)
             sym = (qs.get("symbol", [""])[0] or "").strip().upper()
@@ -410,11 +426,36 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                 self._send_json({"error": str(e)}, status=500)
             return
 
+        if parsed.path == "/api/options/enter":
+            try:
+                with PAPER_LOCK:
+                    manage_open_option_trades()
+                    res = enter_option_paper_trade(
+                        allow_closed=bool(body.get("allow_closed", False)),
+                        prefer_type=body.get("prefer_type"),
+                    )
+                    st = get_options_dashboard_state(refresh_scan=False)
+                self._send_json({"action": res, "state": st})
+            except Exception as e:
+                self._send_json({"error": str(e)}, status=500)
+            return
+
+        if parsed.path == "/api/options/close":
+            try:
+                tid = str(body.get("trade_id", "")).strip()
+                with PAPER_LOCK:
+                    closed = close_opt_trade_by_id(tid, reason="MANUAL_EXIT")
+                    st = get_options_dashboard_state(refresh_scan=False)
+                self._send_json({"closed": closed, "state": st})
+            except Exception as e:
+                self._send_json({"error": str(e)}, status=500)
+            return
+
         self._send_json({"error": "Not found"}, status=404)
 
 
 def _background_paper_monitor() -> None:
-    """Every 60s during NSE hours, mark open paper trades and scan every 3 min for forming setups."""
+    """Every 15s during NSE hours, mark equity + option paper trades and scan every 3 min for forming setups."""
     import time
 
     last_auto_entry_ts = 0.0
@@ -426,13 +467,16 @@ def _background_paper_monitor() -> None:
             if ms["is_open"]:
                 with PAPER_LOCK:
                     res = mark_and_manage_open_trades(SESSION)
+                    ores = manage_open_option_trades()
                     # Scan every 3 minutes (or immediately if a trade just closed!) during 09:30-14:45 IST
-                    just_closed = bool(res.get("closed_now"))
+                    just_closed = bool(res.get("closed_now")) or bool(ores.get("closed_now"))
                     if "09:30" <= hhmm <= "14:45" and (just_closed or (time.time() - last_auto_entry_ts) >= 180):
                         enter_new_quick_trades(SESSION, max_new=3)
+                        enter_option_paper_trade()
                         last_auto_entry_ts = time.time()
-                    # At 15:16+ IST, finalize daily report automatically
+                    # At 15:16+ IST, finalize daily report automatically (both equity & options)
                     if hhmm >= "15:16":
+                        manage_open_option_trades(force_close_reason="EOD_1515_CLOSE")
                         generate_daily_pnl_report(finalize_session=True, session=SESSION)
         except Exception:
             pass

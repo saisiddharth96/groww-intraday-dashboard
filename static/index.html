@@ -63,6 +63,7 @@
     <nav class="tabs">
       <button class="tab active" data-tab="picks">Daily MIS Picks <span class="badge" id="picksBadge">0</span></button>
       <button class="tab" data-tab="paper">Paper Lab (₹10,000 • 30d Learner) <span class="badge" id="paperBadge">0</span></button>
+      <button class="tab" data-tab="options">Options Lab (CE / PE • ₹10k) <span class="badge" id="optBadge">0</span></button>
       <button class="tab" data-tab="portfolio">My Groww Holdings &amp; Positions <span class="badge" id="holdingsBadge">0</span></button>
     </nav>
 
@@ -317,7 +318,130 @@
       </div>
     </main>
 
-    <!-- TAB 3: PORTFOLIO & POSITIONS -->
+    <!-- TAB 3: OPTIONS LAB (CE / PE • ₹10,000) -->
+    <main id="tab-options" class="tab-panel">
+      <section class="kpi-grid" style="margin-bottom: 14px;">
+        <div class="kpi-card accent-green">
+          <div class="kpi-label">Options Paper Equity (Start ₹10,000)</div>
+          <div class="kpi-value" id="oKpiEquity">₹10,000.00</div>
+          <div class="kpi-sub" id="oKpiReturn">Net Return: ₹0.00 (0.00%)</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">NIFTY Spot &amp; Directional Bias</div>
+          <div class="kpi-value" id="oKpiSpot">—</div>
+          <div class="kpi-sub" id="oKpiBias">VWAP / PCR / OI Levels: —</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">India VIX &amp; Active Expiry</div>
+          <div class="kpi-value" id="oKpiVix">—</div>
+          <div class="kpi-sub" id="oKpiExpiry">Lot Size: 65 • Same-day exit 15:15 IST</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Real-Money Options Charges</div>
+          <div class="kpi-value neg" id="oKpiCharges">₹0.00</div>
+          <div class="kpi-sub" id="oKpiStats">₹20/leg + 0.10% STT + 0.035% NSE + 18% GST</div>
+        </div>
+      </section>
+
+      <div class="controls-bar">
+        <div class="controls-left">
+          <strong style="color: var(--green);">Live NSE v3 Option Chain (NIFTY Weekly CE / PE)</strong>
+          <span class="muted" id="optLastTick">Cap: -5% SL / +10% TP on premium • Breakeven trail @ +5% • Flat by 15:15 IST</span>
+        </div>
+        <div class="controls-right">
+          <button class="btn btn-primary" id="btnOptEnterAuto">+ Auto-Enter Best Bias</button>
+          <button class="btn btn-ghost" id="btnOptEnterCE">+ Enter Best CE</button>
+          <button class="btn btn-ghost" id="btnOptEnterPE">+ Enter Best PE</button>
+          <button class="btn btn-ghost" id="btnOptRefresh">↻ Refresh Chain</button>
+        </div>
+      </div>
+
+      <!-- Active Option Trades -->
+      <div class="panel" style="margin-bottom: 14px;">
+        <div class="panel-head">
+          <div>
+            <h2>Active Option Paper Trades (Same-Day Only)</h2>
+            <p class="muted">Monitored every 15s against live NSE Option Chain LTP • Never carried overnight</p>
+          </div>
+          <span class="tag tag-green" id="optOpenTag">0 OPEN</span>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Contract</th>
+                <th class="num">Lot / Cost</th>
+                <th class="num">Entry (IST)</th>
+                <th class="num">Live LTP</th>
+                <th class="num">-5% SL / +10% TP</th>
+                <th class="num">IV / PCR</th>
+                <th class="num">Est. Charges</th>
+                <th class="num">Live Net MTM</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody id="optOpenTbody">
+              <tr><td colspan="9" class="empty-row">Loading active option trades…</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Live Affordable CE & PE Setups (< ₹10,000) -->
+      <div class="workspace-split">
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>Live Call (CE) &amp; Put (PE) Setups Within ₹10,000</h2>
+              <p class="muted">Ranked by Spot VWAP/ORB/PCR bias, ATM/1-OTM gamma, volume, spread, and net return after ₹55–₹70 charges</p>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Contract</th>
+                  <th>Type</th>
+                  <th class="num">LTP (₹)</th>
+                  <th class="num">1 Lot Cost</th>
+                  <th class="num">-5% SL</th>
+                  <th class="num">+10% TP</th>
+                  <th class="num">Net +10%</th>
+                  <th class="num">IV / OI</th>
+                </tr>
+              </thead>
+              <tbody id="optPicksTbody">
+                <tr><td colspan="8" class="empty-row">Scanning live NSE Option Chain…</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <aside class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>Closed Option Trades &amp; Notes</h2>
+              <p class="muted">Exact Groww NSE Options charges deducted on every exit</p>
+            </div>
+          </div>
+          <div class="det-body">
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr><th>Contract</th><th class="num">Hold</th><th class="num">Net P&amp;L</th><th>Reason</th></tr>
+                </thead>
+                <tbody id="optClosedTbody">
+                  <tr><td colspan="4" class="empty-row">No closed option trades yet.</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <ul class="lessons-list" id="optLessons"></ul>
+          </div>
+        </aside>
+      </div>
+    </main>
+
+    <!-- TAB 4: PORTFOLIO & POSITIONS -->
     <main id="tab-portfolio" class="tab-panel">
       <div class="panel" style="margin-bottom: 16px;">
         <div class="panel-head">

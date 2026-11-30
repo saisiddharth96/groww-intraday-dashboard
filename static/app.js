@@ -592,18 +592,136 @@ document.getElementById("btnPaperCopyReport").addEventListener("click", async ()
   setTimeout(() => { b.textContent = "Copy Daily P&L Statement"; }, 1600);
 });
 
+// --- OPTIONS LAB (CE / PE • ₹10,000) ---
+async function loadOptions(refreshScan = false) {
+  try {
+    const res = await fetch(`/api/options/status?refresh=${refreshScan}`);
+    const d = await res.json();
+    if (d.error) throw new Error(d.error);
+    renderOptions(d);
+  } catch (err) {
+    const el = document.getElementById("optLastTick");
+    if (el) el.textContent = "Options lab error: " + err.message;
+  }
+}
+
+function renderOptions(d) {
+  document.getElementById("optBadge").textContent = d.open_trades.length;
+  document.getElementById("optOpenTag").textContent = `${d.open_trades.length} OPEN`;
+  document.getElementById("oKpiEquity").textContent = fmtINR(d.equity_inr);
+  document.getElementById("oKpiReturn").innerHTML =
+    `Net Return: <span class="${d.total_return_inr >= 0 ? "pos" : "neg"}">${fmtSignedINR(d.total_return_inr)} (${d.total_return_pct >= 0 ? "+" : ""}${d.total_return_pct}%)</span>`;
+
+  const sc = d.scan || {};
+  document.getElementById("oKpiSpot").innerHTML =
+    `${sc.spot ? sc.spot.toLocaleString("en-IN") : "—"} <span class="${(sc.spot_day_chg_pct || 0) >= 0 ? "pos" : "neg"}" style="font-size:13px">${sc.spot_day_chg_pct >= 0 ? "+" : ""}${sc.spot_day_chg_pct || 0}%</span>`;
+  document.getElementById("oKpiBias").textContent =
+    `${sc.bias || "—"} • PCR ${sc.pcr || "—"} • Sup ${sc.oi_support || "—"} / Res ${sc.oi_resistance || "—"}`;
+  document.getElementById("oKpiVix").textContent = sc.india_vix ? `VIX ${sc.india_vix}` : "—";
+  document.getElementById("oKpiExpiry").textContent = `Expiry ${sc.expiry || "—"} • Lot ${sc.lot_size || 65} • Flat 15:15 IST`;
+  document.getElementById("oKpiCharges").textContent = fmtINR(d.total_charges_inr);
+  document.getElementById("oKpiStats").textContent =
+    `${d.closed_count} closed (${d.wins}W/${d.losses}L, ${d.win_rate_pct}%) • Realized Net ${fmtSignedINR(d.realized_net_inr)}`;
+
+  const oBody = document.getElementById("optOpenTbody");
+  if (!d.open_trades.length) {
+    oBody.innerHTML = `<tr><td colspan="9" class="empty-row">No open option trades right now.</td></tr>`;
+  } else {
+    oBody.innerHTML = d.open_trades.map((t) => `
+      <tr>
+        <td><strong>${t.contract}</strong><div class="sym-sub">${t.moneyness} • Bias ${t.bias_at_entry}</div></td>
+        <td class="num"><strong>${t.quantity}</strong><div class="sym-sub">${fmtINR(t.lot_cost_inr)}</div></td>
+        <td class="num">${fmtINR(t.entry_price)}<div class="sym-sub">${t.entry_hhmm} IST</div></td>
+        <td class="num"><strong>${fmtINR(t.last_price)}</strong><div class="sym-sub">H:${t.highest_price} L:${t.lowest_price}</div></td>
+        <td class="num"><span class="neg">SL ${fmtINR(t.stop_loss)}</span>${t.trailing_active ? ` <span class="tag tag-amber">TRAIL</span>` : ""}<div class="pos" style="font-size:11px">TP ${fmtINR(t.target_price)}</div></td>
+        <td class="num">${t.iv_at_entry}%<div class="sym-sub">PCR ${t.pcr_at_entry}</div></td>
+        <td class="num neg">-${fmtINR(t.est_charges_inr)}</td>
+        <td class="num"><strong class="${t.unrealized_net_inr >= 0 ? "pos" : "neg"}">${fmtSignedINR(t.unrealized_net_inr)} (${t.roi_pct >= 0 ? "+" : ""}${t.roi_pct}%)</strong><div class="sym-sub">Gross ${fmtSignedINR(t.unrealized_gross_inr)}</div></td>
+        <td><button class="btn btn-ghost btn-xs btn-close-opt" data-tid="${t.id}">Exit Now</button></td>
+      </tr>
+    `).join("");
+
+    oBody.querySelectorAll(".btn-close-opt").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        btn.disabled = true;
+        btn.textContent = "Closing…";
+        const r = await fetch("/api/options/close", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ trade_id: btn.dataset.tid }),
+        });
+        const j = await r.json();
+        if (j.state) renderOptions(j.state);
+      });
+    });
+  }
+
+  const pBody = document.getElementById("optPicksTbody");
+  const picks = (sc.top_picks || []);
+  if (!picks.length) {
+    pBody.innerHTML = `<tr><td colspan="8" class="empty-row">No affordable option contracts found right now.</td></tr>`;
+  } else {
+    pBody.innerHTML = picks.map((p) => `
+      <tr>
+        <td><strong>${p.contract}</strong><div class="sym-sub">${p.moneyness} ${p.aligned_with_bias ? "• BIAS ALIGNED" : ""}</div></td>
+        <td><span class="tag ${p.option_type === "CE" ? "tag-green" : "tag-amber"}">${p.option_type}</span></td>
+        <td class="num"><strong>${fmtINR(p.ltp)}</strong></td>
+        <td class="num">${fmtINR(p.lot_cost_inr)}</td>
+        <td class="num neg">${fmtINR(p.stop_loss)}</td>
+        <td class="num pos">${fmtINR(p.target_price)}</td>
+        <td class="num pos">+${fmtINR(p.net_target_inr)}<div class="sym-sub">chg -₹${p.est_charges_inr}</div></td>
+        <td class="num">${p.iv}%<div class="sym-sub">OI ${(p.oi / 1000).toFixed(1)}k</div></td>
+      </tr>
+    `).join("");
+  }
+
+  const cBody = document.getElementById("optClosedTbody");
+  if (!d.closed_trades.length) {
+    cBody.innerHTML = `<tr><td colspan="4" class="empty-row">No closed option trades yet.</td></tr>`;
+  } else {
+    cBody.innerHTML = d.closed_trades.map((t) => `
+      <tr>
+        <td><strong>${t.contract}</strong><div class="sym-sub">${t.entry_hhmm}→${t.exit_hhmm}</div></td>
+        <td class="num">${t.hold_minutes}m</td>
+        <td class="num"><strong class="${t.net_pnl_inr >= 0 ? "pos" : "neg"}">${fmtSignedINR(t.net_pnl_inr)}</strong><div class="sym-sub">${t.roi_pct >= 0 ? "+" : ""}${t.roi_pct}%</div></td>
+        <td><span class="tag">${t.exit_reason}</span></td>
+      </tr>
+    `).join("");
+  }
+
+  document.getElementById("optLessons").innerHTML = (d.lessons || []).slice(0, 8).map((l) => `<li>${l}</li>`).join("");
+}
+
+async function triggerOptEnter(preferType = null) {
+  const r = await fetch("/api/options/enter", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ prefer_type: preferType }),
+  });
+  const j = await r.json();
+  if (j.state) renderOptions(j.state);
+}
+
+document.getElementById("btnOptEnterAuto").addEventListener("click", () => triggerOptEnter(null));
+document.getElementById("btnOptEnterCE").addEventListener("click", () => triggerOptEnter("CE"));
+document.getElementById("btnOptEnterPE").addEventListener("click", () => triggerOptEnter("PE"));
+document.getElementById("btnOptRefresh").addEventListener("click", () => loadOptions(true));
+
 // Boot & Real-Time Auto-Refresh Loops
 updateISTClock();
 setInterval(updateISTClock, 1000);
-// Live Paper Trades, MTM & Learner: every 15 seconds
-setInterval(() => loadPaper(true), 15000);
+// Live Paper Trades (Equity + Options), MTM & Learner: every 15 seconds
+setInterval(() => { loadPaper(true); loadOptions(false); }, 15000);
 // Live Groww Cash & Open Positions: every 60 seconds
 setInterval(() => loadAccount(), 60000);
-// Fresh NIFTY 500 MIS Picks scan: every 3 minutes while market is open
+// Fresh NIFTY 500 MIS Picks + Option Chain scan: every 3 minutes while market is open
 setInterval(() => {
-  if (state.account?.market_status?.is_open) loadPicks(true);
+  if (state.account?.market_status?.is_open) {
+    loadPicks(true);
+    loadOptions(true);
+  }
 }, 180000);
 (async () => {
   await loadAccount();
-  await Promise.all([loadPicks(false), loadPaper(true)]);
+  await Promise.all([loadPicks(false), loadPaper(true), loadOptions(false)]);
 })();
