@@ -47,6 +47,7 @@ for _srv in (PLUGIN_SERVER, LOCAL_PLUGIN_SERVER):
 
 from groww_client import GrowwSession, IST, market_status_ist, now_ist, sanitize_json
 import ml_model
+import post_exit_audit
 from scanner_engine import (
     _fetch_all_spark,
     _fetch_chart_5m_60d,
@@ -536,12 +537,12 @@ def _close_trade_record(trade: Dict[str, Any], exit_price: float, exit_reason: s
     return closed
 
 
-def _check_momentum_exhaustion(session: GrowwSession, sym: str, exch: str, is_short: bool) -> bool:
-    """Return True if last two 5m candles closed on the wrong side of 5m EMA(9) (momentum fading)."""
+def _check_momentum_exhaustion(session: GrowwSession, sym: str, exch: str, is_short: bool, confirm_bars: int = 2) -> bool:
+    """Return True if last `confirm_bars` 5m candles closed on the wrong side of 5m EMA(9)."""
     try:
         c = session.get_candles_with_fallback(sym, exchange=exch, interval="5m", range_str="1d")
         bars = c.get("bars") or []
-        if len(bars) < 10:
+        if len(bars) < max(10, confirm_bars + 2):
             return False
         ema9 = bars[0]["close"]
         k = 2.0 / 10.0
@@ -550,8 +551,8 @@ def _check_momentum_exhaustion(session: GrowwSession, sym: str, exch: str, is_sh
             ema9 = b["close"] * k + ema9 * (1.0 - k)
             ema_vals.append(ema9)
         if is_short:
-            return bars[-1]["close"] > ema_vals[-1] and bars[-2]["close"] > ema_vals[-2]
-        return bars[-1]["close"] < ema_vals[-1] and bars[-2]["close"] < ema_vals[-2]
+            return all(bars[-i]["close"] > ema_vals[-i] for i in range(1, confirm_bars + 1))
+        return all(bars[-i]["close"] < ema_vals[-i] for i in range(1, confirm_bars + 1))
     except Exception:
         return False
 
@@ -597,9 +598,16 @@ def mark_and_manage_open_trades(session: GrowwSession, force_close_reason: Optio
         tr["peak_roi_pct"] = peak_roi
 
         tick = 0.05 if ltp < 1000 else 0.10
-        # +10% TRAILING PROFIT FLOOR: never axe a runner at +10%! Lock max(10%, peak - 2.5%)
+        epol = post_exit_audit.load_exit_policy()
+        trail_gb = float(epol.get("trail_giveback_pct", 2.5))
+        be_trig = float(epol.get("breakeven_trigger_roi_pct", 5.0))
+        ema_min_roi = float(epol.get("ema_exit_min_roi_pct", 4.0))
+        ema_bars = int(epol.get("ema_confirm_bars", 2))
+        peak_gb = float(epol.get("peak_exit_giveback_pct", 3.0))
+
+        # +10% TRAILING PROFIT FLOOR: never axe a runner at +10%! Lock max(10%, peak - learned_giveback)
         if peak_roi >= MAX_PROFIT_PCT_PER_TRADE:
-            floor_roi = round(max(MAX_PROFIT_PCT_PER_TRADE, peak_roi - 2.5), 2)
+            floor_roi = round(max(MAX_PROFIT_PCT_PER_TRADE, peak_roi - trail_gb), 2)
             tr["trailing_floor_roi_pct"] = floor_roi
             floor_pts = ((floor_roi / 100.0) * margin_used + est_chg) / max(qty, 1)
             new_stop = round_tick(entry_px - floor_pts, tick=tick, down=False) if is_short else round_tick(entry_px + floor_pts, tick=tick, down=True)
@@ -608,8 +616,8 @@ def mark_and_manage_open_trades(session: GrowwSession, force_close_reason: Optio
             else:
                 tr["stop_loss"] = max(float(tr["stop_loss"]), new_stop)
             tr["trailing_active"] = True
-        # Breakeven trail once net ROI >= +5.0%
-        elif peak_roi >= 5.0:
+        # Breakeven trail once net ROI >= learned breakeven_trigger_roi_pct
+        elif peak_roi >= be_trig:
             be_pts = (est_chg / max(qty, 1)) + 0.05
             be_px = round_tick(entry_px - be_pts, tick=tick, down=True) if is_short else round_tick(entry_px + be_pts, tick=tick, down=False)
             if (is_short and be_px > ltp and be_px < float(tr["stop_loss"])) or ((not is_short) and be_px < ltp and be_px > float(tr["stop_loss"])):
@@ -630,11 +638,11 @@ def mark_and_manage_open_trades(session: GrowwSession, force_close_reason: Optio
                     exit_reason = "TRAILING_BE_STOP" if tr.get("trailing_active") else "STOP_LOSS"
             elif hhmm >= "15:15":
                 exit_reason = "MIS_1515_FLAT_BY"
-            # Smart optimal exit: profitable (>= +4% ROI) & momentum fading on 5m EMA(9) or late-day peak giveback
-            elif margin_roi_pct >= 4.0 and elapsed_min >= 15:
-                if hhmm >= "14:00" and (peak_roi - margin_roi_pct) >= 3.0:
+            # Smart optimal exit using learned exit_policy parameters
+            elif margin_roi_pct >= ema_min_roi and elapsed_min >= 15:
+                if hhmm >= "14:00" and (peak_roi - margin_roi_pct) >= peak_gb:
                     exit_reason = "OPTIMAL_PEAK_EXIT"
-                elif _check_momentum_exhaustion(session, sym, tr.get("exchange", "NSE"), is_short):
+                elif _check_momentum_exhaustion(session, sym, tr.get("exchange", "NSE"), is_short, confirm_bars=ema_bars):
                     exit_reason = "OPTIMAL_MOMENTUM_EXIT"
 
         if exit_reason:
@@ -839,6 +847,10 @@ def generate_daily_pnl_report(date_str: Optional[str] = None, finalize_session: 
     """Build full daily P&L statement with exact statutory & brokerage charges (Markdown + HTML)."""
     if finalize_session and session is not None:
         mark_and_manage_open_trades(session, force_close_reason="EOD_1515_CLOSE")
+        try:
+            post_exit_audit.audit_exits_for_date(date_str or now_ist().strftime("%Y-%m-%d"), session=session)
+        except Exception:
+            pass
 
     ledger = load_ledger()
     learn = load_learning()
