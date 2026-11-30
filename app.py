@@ -404,7 +404,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
 
         if parsed.path == "/api/learnings":
             try:
-                data_dir = BASE_DIR / "data"
+                data_dir = Path(__file__).resolve().parent / "data"
                 def _rd(name: str, default: Any) -> Any:
                     p = data_dir / name
                     if p.exists():
