@@ -33,6 +33,7 @@ DATA_DIR = ROOT / "data"
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 
 OPT_LEDGER_PATH = DATA_DIR / "options_ledger.json"
+OPT_LEARN_PATH = DATA_DIR / "options_learning.json"
 OPT_SCAN_PATH = DATA_DIR / "options_scan_latest.json"
 
 LOCAL_PLUGIN_SERVER = ROOT / "groww-trader-plugin" / "server"
@@ -42,6 +43,7 @@ for _srv in (PLUGIN_SERVER, LOCAL_PLUGIN_SERVER):
         sys.path.insert(0, str(_srv))
 
 from groww_client import IST, market_status_ist, now_ist
+import ml_model
 
 # Official 2026 NSE Index Lot Sizes (verified from Groww F&O instruments master)
 LOT_SIZES = {
@@ -301,14 +303,19 @@ def scan_options_setups(capital_inr: float = STARTING_CAPITAL_INR, symbol: str =
             if net_target_inr <= 80.0:
                 continue
 
-            # Score: directional alignment + liquidity + tight spread + ATM/1-OTM sweet spot + charge efficiency
+            # Score: directional alignment + liquidity + tight spread + ATM/1-OTM sweet spot + charge efficiency + learned weights
             aligned = (bias == "BULLISH_CE" and opt_type == "CE") or (bias == "BEARISH_PE" and opt_type == "PE")
+            opt_learn = load_opt_learning()
+            ow = opt_learn["weights"]
+            side_w = ow.get("ce_weight", 1.0) if opt_type == "CE" else ow.get("pe_weight", 1.0)
+            mon_w = ow.get("atm_weight", 1.0) if moneyness == "ATM" else ow.get("otm_weight", 1.0)
             score = (
-                (3.0 if aligned else (0.5 if bias == "NEUTRAL" else -1.5))
-                + (1.5 if moneyness == "ATM" else (1.0 if 0 < dist <= 100 else 0.4))
+                (3.0 * ow.get("bias_alignment", 1.0) if aligned else (0.5 if bias == "NEUTRAL" else -1.5))
+                + (1.5 * mon_w if moneyness == "ATM" else (1.0 * mon_w if 0 < dist <= 100 else 0.4))
+                + (0.8 * side_w)
                 + min(math.log10(max(vol, 10)), 7.0) * 0.3
-                + (0.5 if spread_pct <= 0.35 else -0.5)
-                + (1.0 - (chg["total_charges"] / max(gross_target_inr, 1.0))) * 1.2
+                + (0.5 * ow.get("spread_quality", 1.0) if spread_pct <= 0.35 else -0.5)
+                + (1.0 - (chg["total_charges"] / max(gross_target_inr, 1.0))) * 1.2 * ow.get("charge_efficiency", 1.0)
             )
 
             contract_label = f"{symbol} {chain['expiry']} {strike} {opt_type}"
@@ -402,6 +409,75 @@ def save_opt_ledger(d: Dict[str, Any]) -> None:
     OPT_LEDGER_PATH.write_text(json.dumps(d, indent=2), encoding="utf-8")
 
 
+def _default_opt_learning() -> Dict[str, Any]:
+    return {
+        "updated_at_ist": now_ist().strftime("%Y-%m-%d %H:%M:%S IST"),
+        "total_trades_learned": 0,
+        "weights": {
+            "ce_weight": 1.0,
+            "pe_weight": 1.0,
+            "atm_weight": 1.1,
+            "otm_weight": 0.9,
+            "bias_alignment": 1.2,
+            "spread_quality": 1.0,
+            "charge_efficiency": 1.1,
+        },
+        "buckets": {"option_type": {}, "moneyness": {}, "exit_reason": {}},
+    }
+
+
+def load_opt_learning() -> Dict[str, Any]:
+    if OPT_LEARN_PATH.exists():
+        return json.loads(OPT_LEARN_PATH.read_text(encoding="utf-8"))
+    d = _default_opt_learning()
+    OPT_LEARN_PATH.write_text(json.dumps(d, indent=2), encoding="utf-8")
+    return d
+
+
+def learn_from_closed_option_trade(closed: Dict[str, Any]) -> Dict[str, Any]:
+    """Synchronously learn from every closed CE/PE option trade before any new trade is entered."""
+    learn = load_opt_learning()
+    learn["total_trades_learned"] += 1
+    learn["updated_at_ist"] = now_ist().strftime("%Y-%m-%d %H:%M:%S IST")
+    net_pnl = float(closed["net_pnl_inr"])
+    roi = float(closed.get("roi_pct", 0.0))
+    step = max(-0.20, min(0.20, (roi / 5.0) * 0.08))
+
+    w = learn["weights"]
+    side_key = "ce_weight" if closed.get("option_type") == "CE" else "pe_weight"
+    mon_key = "atm_weight" if closed.get("moneyness") == "ATM" else "otm_weight"
+    w[side_key] = round(max(0.3, min(2.5, w[side_key] + step)), 3)
+    w[mon_key] = round(max(0.3, min(2.5, w[mon_key] + step)), 3)
+    if float(closed.get("gross_pnl_inr", 0.0)) > 0 and net_pnl <= 0:
+        w["charge_efficiency"] = round(min(2.5, w["charge_efficiency"] + 0.15), 3)
+
+    for cat, key in [
+        ("option_type", closed.get("option_type", "CE")),
+        ("moneyness", closed.get("moneyness", "ATM")),
+        ("exit_reason", closed.get("exit_reason", "EXIT")),
+    ]:
+        b = learn["buckets"].setdefault(cat, {}).setdefault(key, {"trades": 0, "wins": 0, "net_pnl": 0.0})
+        b["trades"] += 1
+        if net_pnl > 0:
+            b["wins"] += 1
+        b["net_pnl"] = round(b["net_pnl"] + net_pnl, 2)
+        b["win_rate_pct"] = round((b["wins"] / b["trades"]) * 100.0, 1)
+
+    OPT_LEARN_PATH.write_text(json.dumps(learn, indent=2), encoding="utf-8")
+
+    # Also feed our guessed win probability vs actual outcome into the calibrated ML model!
+    if closed.get("ml_features") and closed.get("predicted_win_prob") is not None:
+        ml_model.record_outcome_and_update(
+            trade_id=closed.get("id", ""),
+            symbol=closed.get("contract", ""),
+            asset_class="OPTIONS_FNO",
+            feat_dict=closed["ml_features"],
+            predicted_prob=float(closed["predicted_win_prob"]) / 100.0,
+            net_pnl_inr=net_pnl,
+        )
+    return learn
+
+
 def _lookup_live_option_ltp(symbol: str, expiry: str, strike: int, opt_type: str) -> Optional[float]:
     chain = fetch_nse_option_chain(symbol=symbol, expiry=expiry)
     for r in chain["rows"]:
@@ -485,9 +561,20 @@ def manage_open_option_trades(force_close_reason: Optional[str] = None) -> Dict[
         tr["est_charges_inr"] = est_chg
         roi_pct = round((tr["unrealized_net_inr"] / max(float(tr["lot_cost_inr"]), 1.0)) * 100.0, 2)
         tr["roi_pct"] = roi_pct
+        peak_roi = round(max(float(tr.get("peak_roi_pct", roi_pct)), roi_pct), 2)
+        tr["peak_roi_pct"] = peak_roi
 
-        # Trailing breakeven stop once option net gain reaches +5%
-        if roi_pct >= 5.0 and float(tr["stop_loss"]) < entry_px:
+        # +10% TRAILING PROFIT FLOOR: never axe an option runner at +10%! Lock max(10%, peak - 2.5%)
+        if peak_roi >= MAX_PROFIT_PCT:
+            floor_roi = round(max(MAX_PROFIT_PCT, peak_roi - 2.5), 2)
+            tr["trailing_floor_roi_pct"] = floor_roi
+            floor_pts = ((floor_roi / 100.0) * float(tr["lot_cost_inr"]) + est_chg) / max(qty, 1)
+            new_sl = round_tick(entry_px + floor_pts, tick=0.05, down=True)
+            if new_sl > float(tr["stop_loss"]):
+                tr["stop_loss"] = new_sl
+            tr["trailing_active"] = True
+        # Breakeven trail once option net gain reaches +5%
+        elif peak_roi >= 5.0 and float(tr["stop_loss"]) < entry_px:
             be = round_tick(entry_px + (est_chg / qty) + 0.10, tick=0.05, down=False)
             if be < ltp:
                 tr["stop_loss"] = be
@@ -499,20 +586,23 @@ def manage_open_option_trades(force_close_reason: Optional[str] = None) -> Dict[
                 reason = "SAME_DAY_SAFETY_CLOSE"
             elif roi_pct <= -MAX_LOSS_PCT:
                 reason = "MAX_LOSS_5PCT_CAP"
-            elif roi_pct >= MAX_PROFIT_PCT:
-                reason = "TARGET_10PCT_CAP"
             elif ltp <= float(tr["stop_loss"]):
-                reason = "TRAILING_STOP" if tr.get("trailing_active") else "STOP_LOSS"
-            elif ltp >= float(tr["target_price"]):
-                reason = "TARGET_HIT"
+                if peak_roi >= MAX_PROFIT_PCT:
+                    reason = "TRAILING_PROFIT_10PCT+"
+                else:
+                    reason = "TRAILING_BE_STOP" if tr.get("trailing_active") else "STOP_LOSS"
             elif hhmm >= "15:15":
                 reason = "MIS_1515_FLAT_BY"
+            # Smart optimal exit on momentum exhaustion: profitable (>= +6% net ROI) & gave back >= 3.0% from peak
+            elif roi_pct >= 6.0 and (peak_roi - roi_pct) >= 3.0 and elapsed >= 10:
+                reason = "OPTIMAL_PEAK_EXIT"
 
         if reason:
             closed = _close_opt_record(tr, ltp, reason, now)
             ledger["current_cash_inr"] = round(ledger["current_cash_inr"] + float(tr["lot_cost_inr"]) + closed["net_pnl_inr"], 2)
             ledger["closed_trades"].append(closed)
             closed_now.append(closed)
+            learn_from_closed_option_trade(closed)
             tag = "WIN" if closed["net_pnl_inr"] > 0 else "LOSS"
             ledger["lessons"].insert(
                 0,
@@ -560,6 +650,20 @@ def enter_option_paper_trade(allow_closed: bool = False, prefer_type: Optional[s
     if best["lot_cost_inr"] > ledger["current_cash_inr"]:
         return {"entered": None, "skipped_reason": f"Top pick cost ₹{best['lot_cost_inr']:.2f} exceeds free options cash ₹{ledger['current_cash_inr']:.2f}."}
 
+    opt_feats = {
+        "is_short": 1.0 if best["option_type"] == "PE" else 0.0,
+        "rvol_log": math.log1p(best["volume"] / 100000.0),
+        "or_width_pct": 0.9,
+        "vwap_dist_pct": abs((scan["spot"] - scan["spot_vwap"]) / max(scan["spot_vwap"], 1.0) * 100.0),
+        "mom_15m_dir_pct": abs(scan["spot_mom_15m_pct"]),
+        "nifty_dir_pct": abs(scan["spot_day_chg_pct"]),
+        "time_progress": round(((now.hour * 60 + now.minute) - 555) / 360.0, 3),
+        "rsi_centered": 0.3,
+        "day_chg_dir_pct": abs(scan["spot_day_chg_pct"]),
+        "charge_ratio": round(best["est_charges_inr"] / max(best["gross_target_inr"], 1.0), 3),
+    }
+    pred_wp = round(ml_model.predict_win_prob(opt_feats) * 100.0, 1)
+
     tr = {
         "id": f"OPT-{now.strftime('%Y%m%d-%H%M')}-{uuid.uuid4().hex[:4].upper()}",
         "date": today,
@@ -581,6 +685,10 @@ def enter_option_paper_trade(allow_closed: bool = False, prefer_type: Optional[s
         "stop_loss": best["stop_loss"],
         "target_price": best["target_price"],
         "trailing_active": False,
+        "peak_roi_pct": 0.0,
+        "trailing_floor_roi_pct": None,
+        "predicted_win_prob": pred_wp,
+        "ml_features": opt_feats,
         "lot_cost_inr": best["lot_cost_inr"],
         "iv_at_entry": best["iv"],
         "pcr_at_entry": scan["pcr"],
@@ -610,6 +718,7 @@ def close_opt_trade_by_id(trade_id: str, reason: str = "MANUAL_EXIT") -> Dict[st
     ledger["current_cash_inr"] = round(ledger["current_cash_inr"] + float(tr["lot_cost_inr"]) + closed["net_pnl_inr"], 2)
     ledger["closed_trades"].append(closed)
     save_opt_ledger(ledger)
+    learn_from_closed_option_trade(closed)
     return closed
 
 

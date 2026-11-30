@@ -459,7 +459,7 @@ function renderPaper(d) {
   document.getElementById("pKpiGrossNet").innerHTML =
     `Realized Gross: ${fmtSignedINR(d.realized_gross_inr)} • Net: <span class="${d.realized_net_inr >= 0 ? "pos" : "neg"}">${fmtSignedINR(d.realized_net_inr)}</span>`;
   if (d.last_tick_ist) {
-    document.getElementById("paperLastTick").textContent = `Live tick: ${d.last_tick_ist} • Auto-updates every 15s • Scans NIFTY 500 every 3m • Cap: -5% SL / +10% TP • Flat by 15:15 IST`;
+    document.getElementById("paperLastTick").textContent = `Live tick: ${d.last_tick_ist} • -5% SL / +10% Trailing Profit Floor (winners run!) • Smart momentum exit • Flat 15:15 IST`;
     const sp = document.getElementById("liveSyncPill");
     if (sp) sp.textContent = `● LIVE • ${d.last_tick_ist.slice(11, 19)}`;
   }
@@ -486,8 +486,9 @@ function renderPaper(d) {
           <td class="num">${fmtINR(t.entry_price)}<div class="sym-sub">${t.entry_hhmm} IST</div></td>
           <td class="num"><strong>${fmtINR(t.last_price)}</strong><div class="sym-sub">H:${t.highest_price} L:${t.lowest_price}</div></td>
           <td class="num">
-            <span class="neg">SL ${fmtINR(t.stop_loss)}</span>${t.trailing_active ? ` <span class="tag tag-amber">TRAIL</span>` : ""}
-            <div class="pos" style="font-size:11px">TG ${fmtINR(t.target_price)}</div>
+            <span class="neg">SL ${fmtINR(t.stop_loss)}</span>${t.trailing_floor_roi_pct ? ` <span class="tag tag-green">+${t.trailing_floor_roi_pct}% FLOOR</span>` : (t.trailing_active ? ` <span class="tag tag-amber">BE TRAIL</span>` : "")}
+            <div class="pos" style="font-size:11px">Trail @ +10% (Peak ${t.peak_roi_pct !== undefined ? (t.peak_roi_pct >= 0 ? "+" : "") + t.peak_roi_pct + "%" : "—"})</div>
+            ${t.predicted_win_prob ? `<div class="sym-sub">ML WinP: <strong>${t.predicted_win_prob}%</strong></div>` : ""}
           </td>
           <td class="num"><strong>${t.elapsed_minutes || 0}m</strong><div class="sym-sub">Flat by 15:15 IST</div></td>
           <td class="num neg">-${fmtINR(t.est_charges_inr)}</td>
@@ -551,10 +552,13 @@ function renderPaper(d) {
     <div>GST (18%): <strong>${fmtINR(cb.gst)}</strong></div>
   `;
 
-  // Learning weights & lessons
+  // Learning weights, ML Brier calibration & lessons
   const learn = d.learning || {};
+  const ml = d.ml_model || {};
+  const oos = ml.oos_metrics || {};
+  const lc = ml.live_calibration || {};
   document.getElementById("learnMeta").textContent =
-    `${learn.total_trades_learned || 0} trades learned • Updated ${learn.updated_at_ist || "—"}`;
+    `ML Bootstrap: ${ml.bootstrap_samples || 0} trades (OOS Acc ${oos.oos_accuracy_pct || "—"}%, Brier ${oos.oos_brier_score || "—"}) • Live cal: ${lc.count || 0} (Brier ${lc.avg_brier ?? "—"})`;
   const wEntries = Object.entries(learn.weights || {});
   document.getElementById("learnWeights").innerHTML = wEntries.map(([k, v]) =>
     `<div class="weight-chip"><span>${k.replace(/_/g, " ")}</span><strong>${Number(v).toFixed(2)}</strong></div>`
@@ -633,7 +637,7 @@ function renderOptions(d) {
         <td class="num"><strong>${t.quantity}</strong><div class="sym-sub">${fmtINR(t.lot_cost_inr)}</div></td>
         <td class="num">${fmtINR(t.entry_price)}<div class="sym-sub">${t.entry_hhmm} IST</div></td>
         <td class="num"><strong>${fmtINR(t.last_price)}</strong><div class="sym-sub">H:${t.highest_price} L:${t.lowest_price}</div></td>
-        <td class="num"><span class="neg">SL ${fmtINR(t.stop_loss)}</span>${t.trailing_active ? ` <span class="tag tag-amber">TRAIL</span>` : ""}<div class="pos" style="font-size:11px">TP ${fmtINR(t.target_price)}</div></td>
+        <td class="num"><span class="neg">SL ${fmtINR(t.stop_loss)}</span>${t.trailing_floor_roi_pct ? ` <span class="tag tag-green">+${t.trailing_floor_roi_pct}% FLOOR</span>` : (t.trailing_active ? ` <span class="tag tag-amber">BE TRAIL</span>` : "")}<div class="pos" style="font-size:11px">Trail @ +10% (Peak ${t.peak_roi_pct !== undefined ? (t.peak_roi_pct >= 0 ? "+" : "") + t.peak_roi_pct + "%" : "—"})</div>${t.predicted_win_prob ? `<div class="sym-sub">ML WinP: <strong>${t.predicted_win_prob}%</strong></div>` : ""}</td>
         <td class="num">${t.iv_at_entry}%<div class="sym-sub">PCR ${t.pcr_at_entry}</div></td>
         <td class="num neg">-${fmtINR(t.est_charges_inr)}</td>
         <td class="num"><strong class="${t.unrealized_net_inr >= 0 ? "pos" : "neg"}">${fmtSignedINR(t.unrealized_net_inr)} (${t.roi_pct >= 0 ? "+" : ""}${t.roi_pct}%)</strong><div class="sym-sub">Gross ${fmtSignedINR(t.unrealized_gross_inr)}</div></td>

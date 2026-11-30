@@ -46,6 +46,7 @@ for _srv in (PLUGIN_SERVER, LOCAL_PLUGIN_SERVER):
         sys.path.insert(0, str(_srv))
 
 from groww_client import GrowwSession, IST, market_status_ist, now_ist, sanitize_json
+import ml_model
 from scanner_engine import (
     _fetch_all_spark,
     _fetch_chart_5m_60d,
@@ -265,20 +266,31 @@ def learn_from_closed_trade(trade: Dict[str, Any]) -> Dict[str, Any]:
             f"but NET ₹{net_pnl:+.2f} after ₹{charges:.2f} charges ({trade['exit_reason']}, {trade['hold_minutes']}m). "
             f"Increased charge_efficiency weight -> require larger move/notional vs ₹{charges:.2f} drag."
         )
-    elif net_pnl > 0:
+    if net_pnl > 0:
         lesson = (
-            f"[{trade['date']} {trade['exit_hhmm']} IST] WIN {trade['symbol']} ({trade['exit_reason']}, {trade['hold_minutes']}m): "
-            f"Net +₹{net_pnl:.2f} ({r_mult:+.2f}R, charges ₹{charges:.2f}) | Tags: {', '.join(trade.get('setup_tags', []))}."
+            f"[{trade['date']} {trade['exit_hhmm']} IST] WIN {trade['symbol']} ({trade['exit_reason']}, {trade['hold_minutes']}m, pred {trade.get('predicted_win_prob', 50)}%): "
+            f"Net +₹{net_pnl:.2f} ({r_mult:+.2f}R, peak {trade.get('peak_roi_pct', 0):+.1f}%, chg ₹{charges:.2f})."
         )
     else:
         lesson = (
-            f"[{trade['date']} {trade['exit_hhmm']} IST] LOSS {trade['symbol']} ({trade['exit_reason']}, {trade['hold_minutes']}m): "
-            f"Net ₹{net_pnl:.2f} ({r_mult:+.2f}R, charges ₹{charges:.2f}) | Dampening {', '.join(trade.get('setup_tags', [])[:2])} weight."
+            f"[{trade['date']} {trade['exit_hhmm']} IST] LOSS {trade['symbol']} ({trade['exit_reason']}, {trade['hold_minutes']}m, pred {trade.get('predicted_win_prob', 50)}%): "
+            f"Net ₹{net_pnl:.2f} ({r_mult:+.2f}R, chg ₹{charges:.2f}) | Dampening {', '.join(trade.get('setup_tags', [])[:2])}."
         )
 
     learn["lessons"].insert(0, lesson)
     learn["lessons"] = learn["lessons"][:40]
     save_learning(learn)
+
+    # Feed our guessed win probability vs actual outcome into the calibrated ML model!
+    if trade.get("ml_features") and trade.get("predicted_win_prob") is not None:
+        ml_model.record_outcome_and_update(
+            trade_id=trade.get("id", ""),
+            symbol=trade["symbol"],
+            asset_class="EQUITY_MIS",
+            feat_dict=trade["ml_features"],
+            predicted_prob=float(trade["predicted_win_prob"]) / 100.0,
+            net_pnl_inr=net_pnl,
+        )
     return learn
 
 
@@ -444,6 +456,25 @@ def _quick_candidate_analyze(
         + hist_adj
     )
 
+    # Build ML feature vector and predict calibrated win probability BEFORE entry!
+    h_m = (int(cur_hhmm[:2]) * 60 + int(cur_hhmm[3:5])) - (9 * 60 + 15)
+    vwap_dist_pct = ((ltp - vwap) / vwap) * 100.0 if vwap > 0 else 0.0
+    or_l_val = min(b["low"] for b in or_bars) if or_bars else ltp
+    or_w_pct = ((or_high - or_l_val) / or_l_val) * 100.0 if or_l_val > 0 else 0.8
+    ml_feats = {
+        "is_short": 0.0,
+        "rvol_log": math.log1p(rel_vol),
+        "or_width_pct": round(or_w_pct, 3),
+        "vwap_dist_pct": round(vwap_dist_pct, 3),
+        "mom_15m_dir_pct": mom_15m_pct,
+        "nifty_dir_pct": 0.5,
+        "time_progress": round(max(0.0, h_m) / 360.0, 3),
+        "rsi_centered": 0.4,
+        "day_chg_dir_pct": float(daily_info.get("day_chg_pct", 0.0)),
+        "charge_ratio": round(charge_ratio, 3),
+    }
+    pred_win_prob = round(ml_model.predict_win_prob(ml_feats) * 100.0, 1)
+
     return {
         "symbol": sym,
         "company": meta.get("company", ""),
@@ -469,7 +500,9 @@ def _quick_candidate_analyze(
         "est_charges_inr": chg["total_charges"],
         "est_net_target_inr": net_target,
         "setup_tags": tags,
-        "score": round(score, 3),
+        "predicted_win_prob": pred_win_prob,
+        "ml_features": ml_feats,
+        "score": round(score + (pred_win_prob - 50.0) * 0.08, 3),
     }
 
 
@@ -479,9 +512,10 @@ def _close_trade_record(trade: Dict[str, Any], exit_price: float, exit_reason: s
     qty = int(trade["quantity"])
     entry_px = float(trade["entry_price"])
     exit_px = round(float(exit_price), 2)
+    is_short = trade.get("side", "BUY").upper() == "SELL"
 
-    charges = compute_groww_mis_charges(entry_px, exit_px, qty)
-    gross_pnl = round((exit_px - entry_px) * qty, 2)
+    charges = compute_groww_mis_charges(exit_px if is_short else entry_px, entry_px if is_short else exit_px, qty)
+    gross_pnl = round(((entry_px - exit_px) if is_short else (exit_px - entry_px)) * qty, 2)
     net_pnl = round(gross_pnl - charges["total_charges"], 2)
     risk_total = max(float(trade["max_loss_inr"]), 1.0)
     r_mult = round(net_pnl / risk_total, 2)
@@ -502,8 +536,29 @@ def _close_trade_record(trade: Dict[str, Any], exit_price: float, exit_reason: s
     return closed
 
 
+def _check_momentum_exhaustion(session: GrowwSession, sym: str, exch: str, is_short: bool) -> bool:
+    """Return True if last two 5m candles closed on the wrong side of 5m EMA(9) (momentum fading)."""
+    try:
+        c = session.get_candles_with_fallback(sym, exchange=exch, interval="5m", range_str="1d")
+        bars = c.get("bars") or []
+        if len(bars) < 10:
+            return False
+        ema9 = bars[0]["close"]
+        k = 2.0 / 10.0
+        ema_vals = []
+        for b in bars:
+            ema9 = b["close"] * k + ema9 * (1.0 - k)
+            ema_vals.append(ema9)
+        if is_short:
+            return bars[-1]["close"] > ema_vals[-1] and bars[-2]["close"] > ema_vals[-2]
+        return bars[-1]["close"] < ema_vals[-1] and bars[-2]["close"] < ema_vals[-2]
+    except Exception:
+        return False
+
+
 def mark_and_manage_open_trades(session: GrowwSession, force_close_reason: Optional[str] = None) -> Dict[str, Any]:
-    """Check every open paper trade against live LTP/bars, enforce stop/target/60m time-stop/15:15 flat-by."""
+    """Monitor open paper trades: -5% hard loss floor, +10% TRAILING profit floor (let winners run!),
+    smart momentum-exhaustion optimal exit, and strict same-day 15:15 IST flat-by."""
     ledger = load_ledger()
     now = now_ist()
     hhmm = now.strftime("%H:%M")
@@ -512,6 +567,7 @@ def mark_and_manage_open_trades(session: GrowwSession, force_close_reason: Optio
 
     for tr in ledger["open_trades"]:
         sym = tr["symbol"]
+        is_short = tr.get("side", "BUY").upper() == "SELL"
         try:
             q = session.get_quote_with_fallback(sym, tr.get("exchange", "NSE"), "CASH")
             ltp = float(q.get("ltp") or tr.get("last_price") or tr["entry_price"])
@@ -529,38 +585,57 @@ def mark_and_manage_open_trades(session: GrowwSession, force_close_reason: Optio
         tr["highest_price"] = round(max(float(tr.get("highest_price", entry_px)), ltp), 2)
         tr["lowest_price"] = round(min(float(tr.get("lowest_price", entry_px)), ltp), 2)
 
-        est_chg = compute_groww_mis_charges(entry_px, ltp, qty)["total_charges"]
-        tr["unrealized_gross_inr"] = round((ltp - entry_px) * qty, 2)
+        est_chg = compute_groww_mis_charges(ltp if is_short else entry_px, entry_px if is_short else ltp, qty)["total_charges"]
+        tr["unrealized_gross_inr"] = round(((entry_px - ltp) if is_short else (ltp - entry_px)) * qty, 2)
         tr["unrealized_net_inr"] = round(tr["unrealized_gross_inr"] - est_chg, 2)
         tr["est_charges_inr"] = est_chg
 
-        # Trailing stop to breakeven (+charges) once trade reaches +1.0R and has been open >= 10 mins
-        risk_sh = float(tr["risk_per_share"])
-        if elapsed_min >= 10 and ltp >= entry_px + risk_sh and float(tr["stop_loss"]) < entry_px:
-            be_px = round_tick(entry_px + (est_chg / qty) + 0.05, down=False)
-            if be_px < ltp:
-                tr["stop_loss"] = be_px
-                tr["trailing_active"] = True
-
-        # Exit triggers (NO 60m hard exit — strictly same-day by 15:15 IST; hard -5% max loss / +10% max profit caps)
         margin_used = max(float(tr.get("margin_used_inr") or 0.0), 1.0)
         margin_roi_pct = round((tr["unrealized_net_inr"] / margin_used) * 100.0, 2)
         tr["margin_roi_pct"] = margin_roi_pct
+        peak_roi = round(max(float(tr.get("peak_roi_pct", margin_roi_pct)), margin_roi_pct), 2)
+        tr["peak_roi_pct"] = peak_roi
 
+        tick = 0.05 if ltp < 1000 else 0.10
+        # +10% TRAILING PROFIT FLOOR: never axe a runner at +10%! Lock max(10%, peak - 2.5%)
+        if peak_roi >= MAX_PROFIT_PCT_PER_TRADE:
+            floor_roi = round(max(MAX_PROFIT_PCT_PER_TRADE, peak_roi - 2.5), 2)
+            tr["trailing_floor_roi_pct"] = floor_roi
+            floor_pts = ((floor_roi / 100.0) * margin_used + est_chg) / max(qty, 1)
+            new_stop = round_tick(entry_px - floor_pts, tick=tick, down=False) if is_short else round_tick(entry_px + floor_pts, tick=tick, down=True)
+            if is_short:
+                tr["stop_loss"] = min(float(tr["stop_loss"]), new_stop)
+            else:
+                tr["stop_loss"] = max(float(tr["stop_loss"]), new_stop)
+            tr["trailing_active"] = True
+        # Breakeven trail once net ROI >= +5.0%
+        elif peak_roi >= 5.0:
+            be_pts = (est_chg / max(qty, 1)) + 0.05
+            be_px = round_tick(entry_px - be_pts, tick=tick, down=True) if is_short else round_tick(entry_px + be_pts, tick=tick, down=False)
+            if (is_short and be_px > ltp and be_px < float(tr["stop_loss"])) or ((not is_short) and be_px < ltp and be_px > float(tr["stop_loss"])):
+                tr["stop_loss"] = be_px
+                tr["trailing_active"] = True
+
+        # Exit triggers (NO hard exit at +10% — winners trail upward!)
         exit_reason = force_close_reason
         if not exit_reason:
             if tr.get("date") and tr["date"] < now.strftime("%Y-%m-%d"):
                 exit_reason = "SAME_DAY_SAFETY_CLOSE"
             elif margin_roi_pct <= -MAX_LOSS_PCT_PER_TRADE:
                 exit_reason = "MAX_LOSS_5PCT_CAP"
-            elif margin_roi_pct >= MAX_PROFIT_PCT_PER_TRADE:
-                exit_reason = "TARGET_10PCT_CAP"
-            elif ltp <= float(tr["stop_loss"]):
-                exit_reason = "TRAILING_STOP" if tr.get("trailing_active") else "STOP_LOSS"
-            elif ltp >= float(tr["target_price"]):
-                exit_reason = "TARGET_HIT"
+            elif (is_short and ltp >= float(tr["stop_loss"])) or ((not is_short) and ltp <= float(tr["stop_loss"])):
+                if peak_roi >= MAX_PROFIT_PCT_PER_TRADE:
+                    exit_reason = "TRAILING_PROFIT_10PCT+"
+                else:
+                    exit_reason = "TRAILING_BE_STOP" if tr.get("trailing_active") else "STOP_LOSS"
             elif hhmm >= "15:15":
                 exit_reason = "MIS_1515_FLAT_BY"
+            # Smart optimal exit: profitable (>= +4% ROI) & momentum fading on 5m EMA(9) or late-day peak giveback
+            elif margin_roi_pct >= 4.0 and elapsed_min >= 15:
+                if hhmm >= "14:00" and (peak_roi - margin_roi_pct) >= 3.0:
+                    exit_reason = "OPTIMAL_PEAK_EXIT"
+                elif _check_momentum_exhaustion(session, sym, tr.get("exchange", "NSE"), is_short):
+                    exit_reason = "OPTIMAL_MOMENTUM_EXIT"
 
         if exit_reason:
             closed = _close_trade_record(tr, ltp, exit_reason, now)
@@ -735,6 +810,10 @@ def enter_new_quick_trades(session: GrowwSession, max_new: int = 2, allow_closed
             "mom_15m_pct": cand["mom_15m_pct"],
             "vwap": cand["vwap"],
             "setup_tags": cand["setup_tags"],
+            "predicted_win_prob": cand.get("predicted_win_prob", 50.0),
+            "ml_features": cand.get("ml_features", {}),
+            "peak_roi_pct": 0.0,
+            "trailing_floor_roi_pct": None,
             "score": cand["score"],
             "elapsed_minutes": 0,
             "unrealized_gross_inr": 0.0,
@@ -1047,6 +1126,7 @@ def get_dashboard_paper_state(session: GrowwSession, refresh_quotes: bool = True
         "open_trades": ledger["open_trades"],
         "closed_trades": list(reversed(closed[-50:])),
         "learning": learn,
+        "ml_model": ml_model.load_model(),
         "today_report": report["summary"],
         "today_report_md": report["markdown"],
         "today_report_path": report["report_path"],
