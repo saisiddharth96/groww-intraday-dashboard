@@ -2,38 +2,41 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Groww Intraday MIS Desk — NSE/BSE Daily Picks</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>Sid's Groww Desk — Autonomous Intraday &amp; Options</title>
   <link rel="stylesheet" href="/styles.css" />
+  <script>
+    (function () {
+      var saved = localStorage.getItem("theme");
+      var pref = window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+      document.documentElement.setAttribute("data-theme", saved || pref);
+    })();
+  </script>
 </head>
 <body>
   <div class="app-shell">
-    <!-- Top Header -->
+    <!-- Functional Layer: Liquid Glass Header -->
     <header class="topbar">
       <div class="brand">
         <div class="brand-dot"></div>
         <div>
-          <h1>Groww Intraday MIS Desk</h1>
-          <p class="subtitle">NSE / BSE Top-500 Same-Day Leveraged Picks • Live Groww Margin &amp; Risk Gate</p>
+          <h1>Groww Trading Desk</h1>
+          <p class="subtitle">NSE Intraday MIS &amp; NIFTY Options • Autonomous Paper Learner</p>
         </div>
       </div>
 
       <div class="topbar-right">
-        <div class="status-pill open" id="liveSyncPill" title="Auto-refreshing live prices & paper trades every 15s">● LIVE 15s</div>
+        <div class="status-pill open" id="liveSyncPill" title="Auto-refreshing every 15s">● LIVE</div>
         <div class="status-pill" id="marketPill">Checking NSE…</div>
-        <div class="countdown-pill" id="misCountdown" title="Groww auto-squares-off MIS around 15:15–15:20 IST">
-          Flat-by 15:15 IST: --:--:--
+        <div class="countdown-pill" id="misCountdown">15:15 IST: --:--:--</div>
+        <div class="mode-pill" id="modePill">PAPER</div>
+        <div class="theme-toggle" role="group" aria-label="Theme">
+          <button class="theme-btn" id="btnThemeLight" data-theme-set="light" title="Light Mode">☀️</button>
+          <button class="theme-btn" id="btnThemeDark" data-theme-set="dark" title="Dark Mode">🌙</button>
         </div>
-        <div class="mode-pill" id="modePill">PAPER / DRY-RUN</div>
-        <button class="btn btn-primary" id="btnRescan">↻ Scan NIFTY 500</button>
+        <button class="btn btn-primary btn-sm" id="btnRescan">↻ Scan</button>
       </div>
     </header>
-
-    <!-- Data Transparency & Safety Strip -->
-    <div class="notice-bar">
-      <span><strong>Data Sources:</strong> Account, Cash &amp; Exact MIS Leverage = <code>groww_live</code> • Quotes &amp; 5m Candles = <code>yahoo_fallback (.NS/.BO)</code></span>
-      <span><strong>Rule:</strong> Enter 09:30–14:45 IST • Exit all MIS by <strong>15:15 IST</strong> • Informational tooling only, not financial advice.</span>
-    </div>
 
     <!-- KPI Strip -->
     <section class="kpi-grid">
@@ -59,13 +62,14 @@
       </div>
     </section>
 
-    <!-- Tabs -->
+    <!-- Functional Layer: Segmented Tab Bar -->
     <nav class="tabs">
-      <button class="tab active" data-tab="picks">Daily MIS Picks <span class="badge" id="picksBadge">0</span></button>
-      <button class="tab" data-tab="paper">Paper Lab (₹20,000 • 30d Learner) <span class="badge" id="paperBadge">0</span></button>
-      <button class="tab" data-tab="options">Options Lab (CE / PE • ₹20k) <span class="badge" id="optBadge">0</span></button>
-      <button class="tab" data-tab="news">Live News &amp; Sentiment <span class="badge" id="newsBadge">0</span></button>
-      <button class="tab" data-tab="portfolio">My Groww Holdings &amp; Positions <span class="badge" id="holdingsBadge">0</span></button>
+      <button class="tab active" data-tab="picks">MIS Picks <span class="badge" id="picksBadge">0</span></button>
+      <button class="tab" data-tab="paper">Paper Lab <span class="badge" id="paperBadge">0</span></button>
+      <button class="tab" data-tab="options">Options <span class="badge" id="optBadge">0</span></button>
+      <button class="tab" data-tab="learnings">Learnings <span class="badge" id="learnBadge">0</span></button>
+      <button class="tab" data-tab="news">News &amp; Cues <span class="badge" id="newsBadge">0</span></button>
+      <button class="tab" data-tab="portfolio">Portfolio <span class="badge" id="holdingsBadge">0</span></button>
     </nav>
 
     <!-- TAB 1: DAILY MIS PICKS -->
@@ -442,7 +446,92 @@
       </div>
     </main>
 
-    <!-- TAB 4: LIVE NEWS & SENTIMENT -->
+    <!-- TAB 4: LEARNINGS & PROGRESSION -->
+    <main id="tab-learnings" class="tab-panel">
+      <section class="kpi-grid" style="margin-bottom: 16px;">
+        <div class="kpi-card">
+          <div class="kpi-label">30-Session Progression</div>
+          <div class="kpi-value" id="lrnSessions">0 / 30</div>
+          <div class="progress-track"><div class="progress-fill" id="lrnProgressBar" style="width: 0%;"></div></div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Combined Paper Net P&amp;L</div>
+          <div class="kpi-value" id="lrnCumPnl">₹0.00</div>
+          <div class="kpi-sub" id="lrnTradesCount">0 total trades</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">ML Win-Prob Model</div>
+          <div class="kpi-value" id="lrnMlSamples">0 live</div>
+          <div class="kpi-sub" id="lrnMlBrier">Brier score: —</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Post-Exit Counterfactual Audit</div>
+          <div class="kpi-value" id="lrnAuditSummary">0 audited</div>
+          <div class="kpi-sub" id="lrnAuditRatio">Saved vs Missed: —</div>
+        </div>
+      </section>
+
+      <div class="workspace-split">
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>Session-by-Session Progression</h2>
+              <p class="muted">Real-money net P&amp;L after Groww brokerage &amp; statutory charges</p>
+            </div>
+            <button class="btn btn-ghost btn-sm" id="btnRefreshLearnings">↻ Refresh</button>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Session</th>
+                  <th class="num">Equity</th>
+                  <th class="num">Options</th>
+                  <th class="num">Combined</th>
+                  <th class="num">Win %</th>
+                  <th class="num">Cumulative</th>
+                </tr>
+              </thead>
+              <tbody id="lrnSessionsTbody">
+                <tr><td colspan="6" class="empty-row">Loading progression…</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <aside class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>Learned Policies &amp; ML Features</h2>
+              <p class="muted">Auto-adapted from live outcomes &amp; post-exit audits</p>
+            </div>
+          </div>
+          <div class="det-body">
+            <div class="mini-stats" id="lrnAuditCards"></div>
+            <div>
+              <div class="kpi-label" style="margin-bottom:6px;">Top ML Predictive Features</div>
+              <div class="weights-grid" id="lrnMlFeatures"></div>
+            </div>
+          </div>
+        </aside>
+      </div>
+
+      <div class="panel" style="margin-top: 16px;">
+        <div class="panel-head">
+          <div>
+            <h2>All Trade Learnings &amp; Post-Exit Audit Log</h2>
+            <p class="muted">Every automated lesson learned across Equity MIS, NIFTY Options, and EOD counterfactual checks</p>
+          </div>
+        </div>
+        <div class="det-body">
+          <ul class="lessons-list" id="lrnLessonsList">
+            <li>Loading trade learnings…</li>
+          </ul>
+        </div>
+      </div>
+    </main>
+
+    <!-- TAB 5: LIVE NEWS & SENTIMENT -->
     <main id="tab-news" class="tab-panel">
       <div class="panel" style="margin-bottom: 16px;">
         <div class="panel-head">

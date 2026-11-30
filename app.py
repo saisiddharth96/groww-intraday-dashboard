@@ -402,6 +402,126 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                 self._send_json({"error": str(e)}, status=500)
             return
 
+        if parsed.path == "/api/learnings":
+            try:
+                data_dir = BASE_DIR / "data"
+                def _rd(name: str, default: Any) -> Any:
+                    p = data_dir / name
+                    if p.exists():
+                        try:
+                            return json.loads(p.read_text(encoding="utf-8"))
+                        except Exception:
+                            return default
+                    return default
+
+                eq_led = _rd("paper_ledger.json", {})
+                opt_led = _rd("options_ledger.json", {})
+                eq_learn = _rd("learning_state.json", {})
+                opt_learn = _rd("options_learning.json", {})
+                ml_state = _rd("ml_winprob_model.json", {})
+                exit_pol = _rd("exit_policy.json", {})
+
+                eq_closed = eq_led.get("closed_trades") or []
+                opt_closed = opt_led.get("closed_trades") or []
+
+                # Group combined session progression by date
+                by_date: Dict[str, Dict[str, Any]] = {}
+                for t in eq_closed:
+                    d = t.get("date", "unknown")
+                    row = by_date.setdefault(d, {"date": d, "eq_trades": 0, "eq_wins": 0, "eq_net": 0.0, "opt_trades": 0, "opt_wins": 0, "opt_net": 0.0, "charges": 0.0})
+                    row["eq_trades"] += 1
+                    pnl = float(t.get("net_pnl_inr") or 0.0)
+                    row["eq_net"] = round(row["eq_net"] + pnl, 2)
+                    if pnl > 0:
+                        row["eq_wins"] += 1
+                    row["charges"] = round(row["charges"] + float((t.get("charges") or {}).get("total_charges") or 0.0), 2)
+                for t in opt_closed:
+                    d = t.get("date", "unknown")
+                    row = by_date.setdefault(d, {"date": d, "eq_trades": 0, "eq_wins": 0, "eq_net": 0.0, "opt_trades": 0, "opt_wins": 0, "opt_net": 0.0, "charges": 0.0})
+                    row["opt_trades"] += 1
+                    pnl = float(t.get("net_pnl_inr") or 0.0)
+                    row["opt_net"] = round(row["opt_net"] + pnl, 2)
+                    if pnl > 0:
+                        row["opt_wins"] += 1
+                    row["charges"] = round(row["charges"] + float((t.get("charges") or {}).get("total_charges") or 0.0), 2)
+
+                sessions = []
+                cum_pnl = 0.0
+                for idx, d in enumerate(sorted(by_date.keys()), start=1):
+                    r = by_date[d]
+                    tot_net = round(r["eq_net"] + r["opt_net"], 2)
+                    tot_tr = r["eq_trades"] + r["opt_trades"]
+                    tot_w = r["eq_wins"] + r["opt_wins"]
+                    cum_pnl = round(cum_pnl + tot_net, 2)
+                    sessions.append({
+                        **r,
+                        "session_num": idx,
+                        "total_trades": tot_tr,
+                        "win_rate_pct": round((tot_w / tot_tr) * 100.0, 1) if tot_tr else 0.0,
+                        "combined_net_inr": tot_net,
+                        "cumulative_net_inr": cum_pnl,
+                    })
+
+                # Unified chronological lessons feed
+                lessons = []
+                for l in (eq_learn.get("lessons") or [])[:25]:
+                    lessons.append({"category": "Equity MIS", "text": l})
+                for l in (opt_learn.get("lessons") or [])[:25]:
+                    lessons.append({"category": "Options", "text": l})
+                for l in (exit_pol.get("audit_notes") or [])[:15]:
+                    lessons.append({"category": "Post-Exit Audit", "text": l})
+                opt_pol = exit_pol.get("options_policy") or {}
+                for l in (opt_pol.get("audit_notes") or [])[:15]:
+                    lessons.append({"category": "Options Audit", "text": l})
+
+                # ML summary
+                live_hist = ml_state.get("live_history") or []
+                briers = [float(x["brier"]) for x in live_hist if "brier" in x]
+                avg_brier = round(sum(briers) / len(briers), 4) if briers else None
+                feat_names = ml_state.get("feature_names") or []
+                feat_w = ml_state.get("weights") or []
+                top_features = sorted(
+                    [{"name": n, "weight": round(float(w), 3)} for n, w in zip(feat_names, feat_w)],
+                    key=lambda x: abs(x["weight"]),
+                    reverse=True,
+                )[:8]
+
+                self._send_json({
+                    "sessions_completed": len(sessions),
+                    "target_sessions": 30,
+                    "total_trades": len(eq_closed) + len(opt_closed),
+                    "combined_net_inr": cum_pnl,
+                    "sessions": list(reversed(sessions)),
+                    "ml_model": {
+                        "bootstrap_samples": int(ml_state.get("bootstrap_samples") or 0),
+                        "live_samples": len(live_hist),
+                        "avg_brier": avg_brier,
+                        "top_features": top_features,
+                    },
+                    "exit_audit": {
+                        "equity": {
+                            "audited": int(exit_pol.get("audited_trades") or 0),
+                            "missed_upside": int(exit_pol.get("missed_upside_count") or 0),
+                            "saved_downside": int(exit_pol.get("saved_downside_count") or 0),
+                            "trail_drop_pct": exit_pol.get("trail_drop_from_peak_pct", 1.5),
+                            "min_hold_mins": exit_pol.get("min_hold_before_momentum_exit_min", 15),
+                        },
+                        "options": {
+                            "audited": int(opt_pol.get("audited_trades") or 0),
+                            "missed_upside": int(opt_pol.get("missed_upside_count") or 0),
+                            "saved_downside": int(opt_pol.get("saved_downside_count") or 0),
+                            "trail_drop_pct": opt_pol.get("trail_drop_from_peak_pct", 3.5),
+                            "min_hold_mins": opt_pol.get("min_hold_before_peak_exit_min", 10),
+                        },
+                    },
+                    "equity_weights": eq_learn.get("weights") or {},
+                    "options_weights": opt_learn.get("weights") or {},
+                    "lessons": lessons[:50],
+                })
+            except Exception as e:
+                self._send_json({"error": str(e)}, status=500)
+            return
+
         if parsed.path == "/api/quote":
             qs = parse_qs(parsed.query)
             sym = (qs.get("symbol", [""])[0] or "").strip().upper()

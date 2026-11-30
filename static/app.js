@@ -826,6 +826,125 @@ function renderPremarket(d) {
 const btnPm = document.getElementById("btnRefreshPremarket");
 if (btnPm) btnPm.addEventListener("click", () => loadPremarket(true));
 
+// ---------- Theme Toggle (Apple Light / Dark) ----------
+function applyTheme(theme) {
+  document.documentElement.setAttribute("data-theme", theme);
+  localStorage.setItem("theme", theme);
+  const bL = document.getElementById("btnThemeLight");
+  const bD = document.getElementById("btnThemeDark");
+  if (bL) bL.classList.toggle("active", theme === "light");
+  if (bD) bD.classList.toggle("active", theme === "dark");
+}
+(function initThemeToggle() {
+  const cur = document.documentElement.getAttribute("data-theme") || "dark";
+  applyTheme(cur);
+  document.querySelectorAll("[data-theme-set]").forEach((btn) => {
+    btn.addEventListener("click", () => applyTheme(btn.getAttribute("data-theme-set")));
+  });
+})();
+
+// ---------- Learnings & Progression Tab ----------
+async function loadLearnings() {
+  const btn = document.getElementById("btnRefreshLearnings");
+  if (btn) btn.disabled = true;
+  try {
+    const r = await fetch("/api/learnings");
+    const d = await r.json();
+    if (d.error) return;
+    renderLearnings(d);
+  } catch (e) {
+    console.warn("Learnings fetch error:", e);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+function renderLearnings(d) {
+  const sc = Number(d.sessions_completed || 0);
+  const tgt = Number(d.target_sessions || 30);
+  const badge = document.getElementById("learnBadge");
+  if (badge) badge.textContent = (d.lessons || []).length;
+
+  const sEl = document.getElementById("lrnSessions");
+  if (sEl) sEl.textContent = `${sc} / ${tgt}`;
+  const bar = document.getElementById("lrnProgressBar");
+  if (bar) bar.style.width = `${Math.min(100, Math.round((sc / tgt) * 100))}%`;
+
+  const cumEl = document.getElementById("lrnCumPnl");
+  if (cumEl) {
+    const net = Number(d.combined_net_inr || 0);
+    cumEl.textContent = fmtSignedINR(net);
+    cumEl.className = "kpi-value " + (net >= 0 ? "pos" : "neg");
+  }
+  const tcEl = document.getElementById("lrnTradesCount");
+  if (tcEl) tcEl.textContent = `${d.total_trades || 0} completed trades`;
+
+  const ml = d.ml_model || {};
+  const mlEl = document.getElementById("lrnMlSamples");
+  if (mlEl) mlEl.textContent = `${ml.live_samples || 0} live`;
+  const brEl = document.getElementById("lrnMlBrier");
+  if (brEl) brEl.textContent = `Bootstrap: ${ml.bootstrap_samples || 0} • Brier: ${ml.avg_brier ?? "—"}`;
+
+  const eqA = (d.exit_audit || {}).equity || {};
+  const optA = (d.exit_audit || {}).options || {};
+  const totAud = (eqA.audited || 0) + (optA.audited || 0);
+  const totSaved = (eqA.saved_downside || 0) + (optA.saved_downside || 0);
+  const totMissed = (eqA.missed_upside || 0) + (optA.missed_upside || 0);
+  const aEl = document.getElementById("lrnAuditSummary");
+  if (aEl) aEl.textContent = `${totAud} audited`;
+  const arEl = document.getElementById("lrnAuditRatio");
+  if (arEl) arEl.textContent = `Saved ${totSaved} • Missed ${totMissed}`;
+
+  const tbody = document.getElementById("lrnSessionsTbody");
+  const sessions = d.sessions || [];
+  if (tbody) {
+    if (!sessions.length) {
+      tbody.innerHTML = `<tr><td colspan="6" class="empty-row">No completed sessions yet.</td></tr>`;
+    } else {
+      tbody.innerHTML = sessions.map((s) => `
+        <tr>
+          <td><strong>#${s.session_num}</strong> <span class="muted">${s.date}</span></td>
+          <td class="num ${s.eq_net >= 0 ? "pos" : "neg"}">${fmtSignedINR(s.eq_net)}</td>
+          <td class="num ${s.opt_net >= 0 ? "pos" : "neg"}">${fmtSignedINR(s.opt_net)}</td>
+          <td class="num"><strong class="${s.combined_net_inr >= 0 ? "pos" : "neg"}">${fmtSignedINR(s.combined_net_inr)}</strong></td>
+          <td class="num">${s.win_rate_pct}%</td>
+          <td class="num ${s.cumulative_net_inr >= 0 ? "pos" : "neg"}">${fmtSignedINR(s.cumulative_net_inr)}</td>
+        </tr>
+      `).join("");
+    }
+  }
+
+  const ac = document.getElementById("lrnAuditCards");
+  if (ac) {
+    ac.innerHTML = `
+      <div class="mini-stat"><span>Equity Exit Policy</span><strong>Trail -${eqA.trail_drop_pct}% • Hold ≥${eqA.min_hold_mins}m</strong></div>
+      <div class="mini-stat"><span>Options Exit Policy</span><strong>Trail -${optA.trail_drop_pct}% • Hold ≥${optA.min_hold_mins}m</strong></div>
+    `;
+  }
+
+  const mf = document.getElementById("lrnMlFeatures");
+  if (mf) {
+    const feats = ml.top_features || [];
+    mf.innerHTML = feats.length
+      ? feats.map((f) => `<div class="weight-chip"><span>${f.name}</span><strong class="${f.weight >= 0 ? "pos" : "neg"}">${f.weight >= 0 ? "+" : ""}${f.weight}</strong></div>`).join("")
+      : `<div class="muted">Training features will appear after live trades.</div>`;
+  }
+
+  const ll = document.getElementById("lrnLessonsList");
+  if (ll) {
+    const lessons = d.lessons || [];
+    ll.innerHTML = lessons.length
+      ? lessons.map((l) => {
+          const cls = l.category.includes("Audit") ? "tag-amber" : (l.category === "Options" ? "tag-blue" : "tag-green");
+          return `<li><div><span class="tag ${cls}">${l.category}</span></div><div>${l.text}</div></li>`;
+        }).join("")
+      : `<li>No lessons recorded yet.</li>`;
+  }
+}
+
+const btnLrn = document.getElementById("btnRefreshLearnings");
+if (btnLrn) btnLrn.addEventListener("click", () => loadLearnings());
+
 // Boot & Real-Time Auto-Refresh Loops
 updateISTClock();
 setInterval(updateISTClock, 1000);
@@ -833,8 +952,8 @@ setInterval(updateISTClock, 1000);
 setInterval(() => { loadPaper(true); loadOptions(false); }, 15000);
 // Live Groww Cash & Open Positions: every 60 seconds
 setInterval(() => loadAccount(), 60000);
-// Live News & Pre-Market Global Cues: every 3 minutes
-setInterval(() => { loadNews(false); loadPremarket(false); }, 180000);
+// Live News, Pre-Market Cues & Learnings: every 3 minutes
+setInterval(() => { loadNews(false); loadPremarket(false); loadLearnings(); }, 180000);
 // Fresh NIFTY 500 MIS Picks + Option Chain scan: every 3 minutes while market is open
 setInterval(() => {
   if (state.account?.market_status?.is_open) {
@@ -844,5 +963,5 @@ setInterval(() => {
 }, 180000);
 (async () => {
   await loadAccount();
-  await Promise.all([loadPicks(false), loadPaper(true), loadOptions(false), loadNews(false), loadPremarket(false)]);
+  await Promise.all([loadPicks(false), loadPaper(true), loadOptions(false), loadNews(false), loadPremarket(false), loadLearnings()]);
 })();
