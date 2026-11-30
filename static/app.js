@@ -843,6 +843,32 @@ function applyTheme(theme) {
   });
 })();
 
+// ---------- Master Privacy Toggle (Hide Real Groww Portfolio Value) ----------
+function applyPrivacy(hidden) {
+  if (hidden) {
+    document.documentElement.setAttribute("data-privacy", "true");
+    localStorage.setItem("privacyMode", "true");
+  } else {
+    document.documentElement.removeAttribute("data-privacy");
+    localStorage.setItem("privacyMode", "false");
+  }
+  const btn = document.getElementById("btnPrivacyToggle");
+  if (btn) {
+    btn.classList.toggle("active", hidden);
+    btn.textContent = hidden ? "🙈 Hidden" : "👁️ Hide ₹";
+  }
+}
+(function initPrivacyToggle() {
+  const isHidden = localStorage.getItem("privacyMode") === "true";
+  applyPrivacy(isHidden);
+  const btn = document.getElementById("btnPrivacyToggle");
+  if (btn) {
+    btn.addEventListener("click", () => {
+      applyPrivacy(document.documentElement.getAttribute("data-privacy") !== "true");
+    });
+  }
+})();
+
 // ---------- Learnings & Progression Tab ----------
 async function loadLearnings() {
   const btn = document.getElementById("btnRefreshLearnings");

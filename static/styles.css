@@ -182,6 +182,22 @@ html, body {
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
 }
 
+/* Master Privacy Toggle (masks real Groww portfolio/cash values without flash) */
+.privacy-btn.active {
+  background: var(--blue-dim);
+  color: var(--blue);
+  border-color: transparent;
+}
+[data-privacy="true"] .private-val,
+[data-privacy="true"] #holdingsSummaryLine,
+[data-privacy="true"] #positionsContainer,
+[data-privacy="true"] #holdingsTbody td.num {
+  filter: blur(8px);
+  user-select: none;
+  pointer-events: none;
+  transition: filter 0.15s ease;
+}
+
 /* ---------- KPI Grid (Content Layer — Solid Surfaces) ---------- */
 .kpi-grid {
   display: grid;

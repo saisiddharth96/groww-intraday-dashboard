@@ -10,6 +10,9 @@
       var saved = localStorage.getItem("theme");
       var pref = window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
       document.documentElement.setAttribute("data-theme", saved || pref);
+      if (localStorage.getItem("privacyMode") === "true") {
+        document.documentElement.setAttribute("data-privacy", "true");
+      }
     })();
   </script>
 </head>
@@ -30,6 +33,7 @@
         <div class="status-pill" id="marketPill">Checking NSE…</div>
         <div class="countdown-pill" id="misCountdown">15:15 IST: --:--:--</div>
         <div class="mode-pill" id="modePill">PAPER</div>
+        <button class="btn btn-ghost btn-sm privacy-btn" id="btnPrivacyToggle" title="Hide/Show Real Portfolio Value">👁️ Hide ₹</button>
         <div class="theme-toggle" role="group" aria-label="Theme">
           <button class="theme-btn" id="btnThemeLight" data-theme-set="light" title="Light Mode">☀️</button>
           <button class="theme-btn" id="btnThemeDark" data-theme-set="dark" title="Dark Mode">🌙</button>
@@ -42,13 +46,13 @@
     <section class="kpi-grid">
       <div class="kpi-card">
         <div class="kpi-label">Live Groww Available Cash</div>
-        <div class="kpi-value" id="kpiCash">₹—</div>
-        <div class="kpi-sub" id="kpiMarginUsed">Margin used: ₹—</div>
+        <div class="kpi-value private-val" id="kpiCash">₹—</div>
+        <div class="kpi-sub private-val" id="kpiMarginUsed">Margin used: ₹—</div>
       </div>
       <div class="kpi-card accent-green">
         <div class="kpi-label">Est. MIS Buying Power (up to 5x)</div>
-        <div class="kpi-value" id="kpiBuyingPower">₹—</div>
-        <div class="kpi-sub" id="kpiSpendable">90% spendable cash: ₹—</div>
+        <div class="kpi-value private-val" id="kpiBuyingPower">₹—</div>
+        <div class="kpi-sub private-val" id="kpiSpendable">90% spendable cash: ₹—</div>
       </div>
       <div class="kpi-card">
         <div class="kpi-label">NIFTY 500 Today's Breadth</div>
@@ -57,8 +61,8 @@
       </div>
       <div class="kpi-card">
         <div class="kpi-label">Groww Demat Portfolio</div>
-        <div class="kpi-value" id="kpiPortfolio">₹—</div>
-        <div class="kpi-sub" id="kpiPnl">Unrealized P&amp;L: —</div>
+        <div class="kpi-value private-val" id="kpiPortfolio">₹—</div>
+        <div class="kpi-sub private-val" id="kpiPnl">Unrealized P&amp;L: —</div>
       </div>
     </section>
 
