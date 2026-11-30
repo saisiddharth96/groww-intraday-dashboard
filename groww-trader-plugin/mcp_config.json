@@ -1,0 +1,11 @@
+﻿{
+  "mcpServers": {
+    "groww-trader": {
+      "command": "python",
+      "args": [
+        "<USER_HOME>\\.gemini\\config\\plugins\\groww-trader\\server\\groww_mcp_server.py"
+      ]
+    }
+  }
+}
+

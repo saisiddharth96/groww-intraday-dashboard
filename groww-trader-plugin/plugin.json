@@ -1,0 +1,11 @@
+{
+  "name": "groww-trader",
+  "displayName": "Groww Trader (NSE/BSE)",
+  "description": "Groww Trade API MCP server and NSE/BSE day-trading workflow (IST, INR): inspect holdings, margin, and positions, scan NIFTY setups, run Time Machine replays, size positions in ₹, and gate orders with risk checks and dry-run defaults.",
+  "version": "1.0.0",
+  "suggestedPrompts": [
+    "Show my Groww margin, holdings with live P&L, and open positions",
+    "Scan NIFTY 50 for NSE opening-range breakouts with groww-scanner",
+    "Plan and size an NSE intraday trade on RELIANCE in INR"
+  ]
+}

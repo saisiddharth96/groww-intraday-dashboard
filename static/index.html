@@ -1,0 +1,366 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Groww Intraday MIS Desk — NSE/BSE Daily Picks</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-dot"></div>
+        <div>
+          <h1>Groww Intraday MIS Desk</h1>
+          <p class="subtitle">NSE / BSE Top-500 Same-Day Leveraged Picks • Live Groww Margin &amp; Risk Gate</p>
+        </div>
+      </div>
+
+      <div class="topbar-right">
+        <div class="status-pill open" id="liveSyncPill" title="Auto-refreshing live prices & paper trades every 15s">● LIVE 15s</div>
+        <div class="status-pill" id="marketPill">Checking NSE…</div>
+        <div class="countdown-pill" id="misCountdown" title="Groww auto-squares-off MIS around 15:15–15:20 IST">
+          Flat-by 15:15 IST: --:--:--
+        </div>
+        <div class="mode-pill" id="modePill">PAPER / DRY-RUN</div>
+        <button class="btn btn-primary" id="btnRescan">↻ Scan NIFTY 500</button>
+      </div>
+    </header>
+
+    <!-- Data Transparency & Safety Strip -->
+    <div class="notice-bar">
+      <span><strong>Data Sources:</strong> Account, Cash &amp; Exact MIS Leverage = <code>groww_live</code> • Quotes &amp; 5m Candles = <code>yahoo_fallback (.NS/.BO)</code></span>
+      <span><strong>Rule:</strong> Enter 09:30–14:45 IST • Exit all MIS by <strong>15:15 IST</strong> • Informational tooling only, not financial advice.</span>
+    </div>
+
+    <!-- KPI Strip -->
+    <section class="kpi-grid">
+      <div class="kpi-card">
+        <div class="kpi-label">Live Groww Available Cash</div>
+        <div class="kpi-value" id="kpiCash">₹—</div>
+        <div class="kpi-sub" id="kpiMarginUsed">Margin used: ₹—</div>
+      </div>
+      <div class="kpi-card accent-green">
+        <div class="kpi-label">Est. MIS Buying Power (up to 5x)</div>
+        <div class="kpi-value" id="kpiBuyingPower">₹—</div>
+        <div class="kpi-sub" id="kpiSpendable">90% spendable cash: ₹—</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">NIFTY 500 Today's Breadth</div>
+        <div class="kpi-value" id="kpiBreadth">—</div>
+        <div class="kpi-sub" id="kpiScanTime">Last scan: —</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Groww Demat Portfolio</div>
+        <div class="kpi-value" id="kpiPortfolio">₹—</div>
+        <div class="kpi-sub" id="kpiPnl">Unrealized P&amp;L: —</div>
+      </div>
+    </section>
+
+    <!-- Tabs -->
+    <nav class="tabs">
+      <button class="tab active" data-tab="picks">Daily MIS Picks <span class="badge" id="picksBadge">0</span></button>
+      <button class="tab" data-tab="paper">Paper Lab (₹10,000 • 30d Learner) <span class="badge" id="paperBadge">0</span></button>
+      <button class="tab" data-tab="portfolio">My Groww Holdings &amp; Positions <span class="badge" id="holdingsBadge">0</span></button>
+    </nav>
+
+    <!-- TAB 1: DAILY MIS PICKS -->
+    <main id="tab-picks" class="tab-panel active">
+      <div class="controls-bar">
+        <div class="controls-left">
+          <input type="text" id="searchPicks" class="input" style="min-width: 220px;" placeholder="Search symbol or sector…" />
+          <label class="toggle"><input type="checkbox" id="fltMisOnly" checked /> MIS Leveraged (&gt;1x)</label>
+          <label class="toggle"><input type="checkbox" id="fltFitsCash" checked /> Fits My Groww Cash</label>
+          <label class="toggle"><input type="checkbox" id="fltPosR" /> Positive Time Machine R</label>
+        </div>
+        <div class="controls-right">
+          <label class="inline-field">
+            Max Loss / Trade (₹)
+            <input type="number" id="inpMaxLoss" class="input input-sm" value="150" min="10" step="10" />
+          </label>
+          <label class="inline-field">
+            Cash Buffer (%)
+            <input type="number" id="inpBuffer" class="input input-xs" value="10" min="0" max="50" step="5" />
+          </label>
+        </div>
+      </div>
+
+      <div class="workspace-split">
+        <!-- Picks Table -->
+        <div class="panel table-panel">
+          <div class="panel-head">
+            <div>
+              <h2>Same-Day MIS Intraday Setups</h2>
+              <p class="muted">Verified live with Groww <code>get_order_margin_details(MIS)</code> + 3,000-replay Time Machine to 15:15 IST</p>
+            </div>
+            <div class="scan-status" id="scanStatusText">Loading…</div>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table" id="picksTable">
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>Stock</th>
+                  <th>Groww MIS</th>
+                  <th class="num">Entry (₹)</th>
+                  <th class="num">Stop (₹)</th>
+                  <th class="num">1.5R / 2R (₹)</th>
+                  <th class="num">MIS Qty</th>
+                  <th class="num">Margin (₹)</th>
+                  <th class="num">Risk / 2R Net</th>
+                  <th class="num">RVOL</th>
+                  <th class="num">TM Avg R</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody id="picksTbody">
+                <tr><td colspan="12" class="empty-row">Running NIFTY 500 MIS scan…</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Interactive Planner & Chart Panel -->
+        <aside class="panel detail-panel" id="detailPanel">
+          <div class="panel-head">
+            <div>
+              <h2 id="detSymbol">Select a Pick</h2>
+              <p class="muted" id="detMeta">Click any row to inspect 5m chart, live MIS leverage sizing, and risk-gated ticket</p>
+            </div>
+            <span class="lev-pill" id="detLev">—</span>
+          </div>
+
+          <div id="detEmpty" class="det-empty">
+            Pick a stock from the table to view its intraday chart, opening range levels, exact Groww MIS margin sizing, and risk check.
+          </div>
+
+          <div id="detBody" class="det-body hidden">
+            <!-- SVG 5-min Chart -->
+            <div class="chart-box">
+              <div class="chart-legend">
+                <span class="leg leg-t2">■ Target 2R</span>
+                <span class="leg leg-t15">■ Target 1.5R</span>
+                <span class="leg leg-en">■ Entry</span>
+                <span class="leg leg-or">■ OR High/Low</span>
+                <span class="leg leg-sl">■ Stop-Loss</span>
+              </div>
+              <svg id="intradayChart" viewBox="0 0 520 210" preserveAspectRatio="none"></svg>
+            </div>
+
+            <!-- Time Machine & Setup Summary -->
+            <div class="mini-stats">
+              <div class="mini-stat">
+                <span>Opening Range (09:15–09:30)</span>
+                <strong id="detOR">—</strong>
+              </div>
+              <div class="mini-stat">
+                <span>Time Machine (to 15:15 IST)</span>
+                <strong id="detTM">—</strong>
+              </div>
+              <div class="mini-stat">
+                <span>60d Historical ORB</span>
+                <strong id="detHist">—</strong>
+              </div>
+              <div class="mini-stat">
+                <span>Turnover / RVOL</span>
+                <strong id="detVol">—</strong>
+              </div>
+            </div>
+
+            <!-- Interactive Sizer Form -->
+            <div class="sizer-grid">
+              <label>Entry (₹)<input type="number" step="0.05" id="edEntry" class="input" /></label>
+              <label>Stop-Loss (₹)<input type="number" step="0.05" id="edStop" class="input" /></label>
+              <label>Target (₹)<input type="number" step="0.05" id="edTarget" class="input" /></label>
+              <label>MIS Quantity<input type="number" step="1" min="1" id="edQty" class="input" /></label>
+            </div>
+
+            <div class="calc-summary" id="calcSummary"></div>
+
+            <div class="action-row">
+              <button class="btn btn-primary" id="btnRiskCheck">Run Risk Check &amp; Prepare Ticket</button>
+              <button class="btn btn-ghost" id="btnCopyJson" disabled>Copy Groww JSON</button>
+            </div>
+
+            <!-- Risk Verdict & Ticket -->
+            <div id="riskBox" class="risk-box hidden"></div>
+          </div>
+        </aside>
+      </div>
+    </main>
+
+    <!-- TAB 2: PAPER TRADING LAB (₹10,000 • 30-SESSION LEARNER) -->
+    <main id="tab-paper" class="tab-panel">
+      <section class="kpi-grid" style="margin-bottom: 14px;">
+        <div class="kpi-card accent-green">
+          <div class="kpi-label">Paper Equity (Start ₹10,000)</div>
+          <div class="kpi-value" id="pKpiEquity">₹10,000.00</div>
+          <div class="kpi-sub" id="pKpiReturn">Net Return: ₹0.00 (0.00%)</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Free Cash / Locked MIS Margin</div>
+          <div class="kpi-value" id="pKpiCash">₹10,000.00</div>
+          <div class="kpi-sub" id="pKpiMargin">Locked MIS Margin: ₹0.00</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">30-Session Challenge &amp; Win Rate</div>
+          <div class="kpi-value" id="pKpiSession">Session 1 / 30</div>
+          <div class="kpi-sub" id="pKpiStats">0 closed • Avg Hold 0m • Avg 0.00R</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Real-Money Charges Simulated</div>
+          <div class="kpi-value neg" id="pKpiCharges">₹0.00</div>
+          <div class="kpi-sub" id="pKpiGrossNet">Gross: ₹0.00 • Net: ₹0.00</div>
+        </div>
+      </section>
+
+      <div class="controls-bar">
+        <div class="controls-left">
+          <strong style="color: var(--green);">Quick-Trade Engine (Same-Day MIS)</strong>
+          <span class="muted" id="paperLastTick">Auto-monitors every 60s • Cap: -5% max loss / +10% max profit per trade • Same-day exit by 15:15 IST</span>
+        </div>
+        <div class="controls-right">
+          <button class="btn btn-primary" id="btnPaperEnter">+ Scan &amp; Enter Quick Trade</button>
+          <button class="btn btn-ghost" id="btnPaperRefresh">↻ Refresh MTM</button>
+          <button class="btn btn-ghost" id="btnPaperCopyReport">Copy Daily P&amp;L Statement</button>
+        </div>
+      </div>
+
+      <!-- Active Paper Trades -->
+      <div class="panel" style="margin-bottom: 14px;">
+        <div class="panel-head">
+          <div>
+            <h2>Active Quick Paper Trades (15–60 Min Horizon)</h2>
+            <p class="muted">Live Groww MIS leverage per stock • Real-time MTM P&amp;L after estimated brokerage, STT &amp; GST</p>
+          </div>
+          <span class="tag tag-green" id="paperOpenTag">0 OPEN</span>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Stock</th>
+                <th>MIS Lev</th>
+                <th class="num">Qty / Notional</th>
+                <th class="num">Entry (IST)</th>
+                <th class="num">Live LTP</th>
+                <th class="num">Stop / Target</th>
+                <th class="num">Elapsed / Flat-By</th>
+                <th class="num">Est. Charges</th>
+                <th class="num">Live Net MTM</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody id="paperOpenTbody">
+              <tr><td colspan="10" class="empty-row">Loading active paper trades…</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="workspace-split">
+        <!-- Closed Trade Ledger + Full Real-Money Charges -->
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>Closed Paper Trades &amp; Real-Money Charges</h2>
+              <p class="muted">Every trade deducts Groww brokerage (min ₹5/max ₹20 per leg), STT 0.025%, NSE txn, SEBI, IPFT, stamp duty &amp; 18% GST</p>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Stock</th>
+                  <th>Entry → Exit</th>
+                  <th class="num">Hold</th>
+                  <th class="num">Qty / MIS</th>
+                  <th class="num">Gross (₹)</th>
+                  <th class="num">Brokerage</th>
+                  <th class="num">STT+Taxes</th>
+                  <th class="num">Net P&amp;L</th>
+                  <th>Exit Reason</th>
+                </tr>
+              </thead>
+              <tbody id="paperClosedTbody">
+                <tr><td colspan="9" class="empty-row">No closed paper trades yet — exits log here automatically after 15–60 min or stop/target hit.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Adaptive Learning Engine & Daily Charges Breakdown -->
+        <aside class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>Adaptive Learning Engine &amp; Charges</h2>
+              <p class="muted" id="learnMeta">Self-tuning weights across 30 trading sessions</p>
+            </div>
+          </div>
+          <div class="det-body">
+            <div>
+              <div class="kpi-label" style="margin-bottom:6px;">Real-Money Statutory Charges (Cumulative)</div>
+              <div class="calc-summary" id="paperChargesSummary"></div>
+            </div>
+            <div>
+              <div class="kpi-label" style="margin-bottom:6px;">Learned Stock-Selection Weights</div>
+              <div class="weights-grid" id="learnWeights"></div>
+            </div>
+            <div>
+              <div class="kpi-label" style="margin-bottom:6px;">Recent Trade Lessons &amp; Reflections</div>
+              <ul class="lessons-list" id="learnLessons"></ul>
+            </div>
+          </div>
+        </aside>
+      </div>
+    </main>
+
+    <!-- TAB 3: PORTFOLIO & POSITIONS -->
+    <main id="tab-portfolio" class="tab-panel">
+      <div class="panel" style="margin-bottom: 16px;">
+        <div class="panel-head">
+          <div>
+            <h2>Open Intraday Positions (Square Off by 15:15 IST)</h2>
+            <p class="muted">Groww auto-squares-off open MIS positions around 15:15–15:20 IST with auto-square-off charges.</p>
+          </div>
+          <button class="btn btn-ghost" id="btnRefreshAccount">↻ Refresh Account</button>
+        </div>
+        <div id="positionsContainer" class="positions-box">Loading open positions…</div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <div>
+            <h2>Live Groww Demat Holdings</h2>
+            <p class="muted" id="holdingsSummaryLine">Loading holdings…</p>
+          </div>
+          <input type="text" id="searchHoldings" class="input" placeholder="Filter holdings…" style="width: 240px;" />
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Symbol</th>
+                <th class="num">Qty</th>
+                <th class="num">Avg Price (₹)</th>
+                <th class="num">LTP (₹)</th>
+                <th class="num">Day %</th>
+                <th class="num">Invested (₹)</th>
+                <th class="num">Current (₹)</th>
+                <th class="num">Unrealized P&amp;L</th>
+              </tr>
+            </thead>
+            <tbody id="holdingsTbody">
+              <tr><td colspan="8" class="empty-row">Loading Groww holdings…</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

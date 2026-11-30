@@ -1,0 +1,16 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Local runtime data, caches, daily reports & order tickets
+data/
+trader_in/
+
+# Environment & secrets (never commit credentials)
+.env
+.env.*
+*.pem
+*.key

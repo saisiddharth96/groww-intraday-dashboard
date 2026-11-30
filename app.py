@@ -1,0 +1,458 @@
+"""Groww NSE/BSE Intraday MIS Dashboard Server (localhost:8765).
+
+Read-only & paper-first by default:
+- Pulls live Groww cash, margin, MIS leverage per stock, holdings, and open positions.
+- Scans all 495 NIFTY 500 stocks (NSE/BSE) for same-day MIS intraday trade setups.
+- Evaluates risk gates and writes trader_in/orders.json + trader_in/state/risk.json on demand,
+  but NEVER auto-submits live broker orders from the dashboard.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import os
+import sys
+import threading
+import webbrowser
+from http import HTTPStatus
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any, Dict
+from urllib.parse import parse_qs, urlparse
+
+ROOT = Path(__file__).resolve().parent
+STATIC_DIR = ROOT / "static"
+DATA_DIR = ROOT / "data"
+DATA_DIR.mkdir(parents=True, exist_ok=True)
+
+PLUGIN_SERVER = Path(os.path.expanduser("~")) / ".gemini" / "config" / "plugins" / "groww-trader" / "server"
+if str(PLUGIN_SERVER) not in sys.path:
+    sys.path.insert(0, str(PLUGIN_SERVER))
+
+from groww_client import GrowwSession, live_orders_enabled, market_status_ist, now_ist, sanitize_json
+from paper_engine import (
+    close_trade_by_id,
+    enter_new_quick_trades,
+    generate_daily_pnl_report,
+    get_dashboard_paper_state,
+    mark_and_manage_open_trades,
+)
+from scanner_engine import estimate_intraday_charges, fetch_groww_mis_margin, run_daily_mis_scan
+
+SESSION = GrowwSession()
+SCAN_LOCK = threading.Lock()
+PAPER_LOCK = threading.Lock()
+
+
+def get_account_bundle(include_holdings_quotes: bool = True) -> Dict[str, Any]:
+    ms = market_status_ist()
+    profile = sanitize_json(SESSION.call("get_user_profile", timeout=10))
+    margin = sanitize_json(SESSION.call("get_available_margin_details", timeout=10))
+    positions_raw = sanitize_json(SESSION.call("get_positions_for_user", timeout=10))
+    orders_raw = sanitize_json(SESSION.call("get_order_list", page=0, page_size=25, timeout=10))
+    holdings_raw = sanitize_json(SESSION.call("get_holdings_for_user", timeout=10))
+
+    eq_m = margin.get("equity_margin_details") or {}
+    cash = float(eq_m.get("mis_balance_available") or margin.get("clear_cash") or 0.0)
+
+    holdings = holdings_raw.get("holdings", []) if isinstance(holdings_raw, dict) else holdings_raw
+    enriched = []
+    tot_inv, tot_cur = 0.0, 0.0
+    if include_holdings_quotes and isinstance(holdings, list):
+        import concurrent.futures
+
+        def _enrich(h: Dict[str, Any]) -> Dict[str, Any]:
+            sym = h.get("trading_symbol", "")
+            qty = float(h.get("quantity") or 0)
+            avg = float(h.get("average_price") or 0)
+            inv = round(qty * avg, 2)
+            ltp, chg_pct, src = None, None, "none"
+            try:
+                q = SESSION.get_quote_with_fallback(sym, "NSE", "CASH")
+                ltp = q.get("ltp")
+                chg_pct = q.get("change_pct")
+                src = q.get("source", "yahoo_fallback")
+            except Exception:
+                try:
+                    q = SESSION.get_quote_with_fallback(sym, "BSE", "CASH")
+                    ltp = q.get("ltp")
+                    chg_pct = q.get("change_pct")
+                    src = q.get("source", "yahoo_fallback")
+                except Exception:
+                    pass
+            cur = round(qty * float(ltp), 2) if ltp is not None else inv
+            pnl = round(cur - inv, 2)
+            pnl_pct = round((pnl / inv) * 100.0, 2) if inv > 0 else 0.0
+            return {
+                "symbol": sym,
+                "qty": qty,
+                "avg_price": round(avg, 2),
+                "ltp": round(float(ltp), 2) if ltp is not None else None,
+                "day_chg_pct": chg_pct,
+                "invested": inv,
+                "current": cur,
+                "pnl": pnl,
+                "pnl_pct": pnl_pct,
+                "source": src,
+            }
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=10) as ex:
+            enriched = list(ex.map(_enrich, holdings))
+        enriched.sort(key=lambda x: x["current"], reverse=True)
+        tot_inv = round(sum(x["invested"] for x in enriched), 2)
+        tot_cur = round(sum(x["current"] for x in enriched), 2)
+
+    positions = positions_raw.get("positions", []) if isinstance(positions_raw, dict) else positions_raw
+    orders = orders_raw.get("order_list", []) if isinstance(orders_raw, dict) else orders_raw
+
+    return {
+        "market_status": ms,
+        "live_orders_enabled": live_orders_enabled(),
+        "profile": profile,
+        "margin": {
+            "clear_cash": round(cash, 2),
+            "net_margin_used": round(float(margin.get("net_margin_used") or 0.0), 2),
+            "mis_available": round(cash, 2),
+            "est_5x_buying_power": round(cash * 0.90 * 5.0, 2),
+        },
+        "positions": positions,
+        "orders": orders,
+        "holdings_summary": {
+            "count": len(enriched),
+            "total_invested": tot_inv,
+            "total_current": tot_cur,
+            "total_pnl": round(tot_cur - tot_inv, 2),
+            "total_pnl_pct": round(((tot_cur - tot_inv) / tot_inv) * 100.0, 2) if tot_inv else 0.0,
+        },
+        "holdings": enriched,
+    }
+
+
+def evaluate_risk_and_ticket(body: Dict[str, Any]) -> Dict[str, Any]:
+    sym = str(body.get("symbol", "")).strip().upper()
+    exch = str(body.get("exchange", "NSE")).strip().upper()
+    entry = float(body.get("entry") or 0.0)
+    stop = float(body.get("stop") or 0.0)
+    target = float(body.get("target") or 0.0)
+    qty = int(body.get("quantity") or 0)
+    max_loss_limit = float(body.get("max_loss_limit_inr") or 200.0)
+    daily_limit = float(body.get("daily_loss_limit_inr") or 400.0)
+    product = str(body.get("product", "MIS")).strip().upper()
+    allow_closed = bool(body.get("allow_closed", False))
+
+    now = now_ist()
+    ms = market_status_ist(now)
+    hhmm = now.strftime("%H:%M")
+    today = now.strftime("%Y-%m-%d")
+
+    margin = sanitize_json(SESSION.call("get_available_margin_details", timeout=10))
+    eq_m = margin.get("equity_margin_details") or {}
+    cash = float(eq_m.get("mis_balance_available") or margin.get("clear_cash") or 0.0)
+
+    mis = fetch_groww_mis_margin(SESSION, sym, entry, exchange=exch) if product == "MIS" else {
+        "mis_eligible": False,
+        "mis_margin_per_share": entry,
+        "total_req_per_share": entry,
+        "mis_leverage": 1.0,
+        "margin_source": "cnc_1x",
+    }
+
+    reasons = []
+    if not sym:
+        reasons.append("Missing trading symbol")
+    if qty <= 0:
+        reasons.append("Quantity must be at least 1 whole share")
+    if stop <= 0 or stop >= entry:
+        reasons.append(f"Stop ₹{stop:.2f} must be strictly below entry ₹{entry:.2f}")
+    if target <= entry:
+        reasons.append(f"Target ₹{target:.2f} must be strictly above entry ₹{entry:.2f}")
+
+    risk_per_sh = max(entry - stop, 0.0)
+    reward_per_sh = max(target - entry, 0.0)
+    rr = round(reward_per_sh / risk_per_sh, 2) if risk_per_sh > 0 else 0.0
+    if rr < 1.5:
+        reasons.append(f"Reward:Risk {rr:.2f}:1 is below minimum 1.50:1")
+
+    max_loss_pos = round(qty * risk_per_sh, 2)
+    if max_loss_pos > max_loss_limit + 0.01:
+        reasons.append(f"Max loss ₹{max_loss_pos:.2f} exceeds per-trade limit ₹{max_loss_limit:.2f}")
+    if max_loss_pos > daily_limit + 0.01:
+        reasons.append(f"Max loss ₹{max_loss_pos:.2f} exceeds daily limit ₹{daily_limit:.2f}")
+
+    req_margin = round(qty * float(mis["total_req_per_share"]), 2)
+    if req_margin > cash:
+        reasons.append(f"Required {product} margin ₹{req_margin:,.2f} exceeds live Groww cash ₹{cash:,.2f}")
+
+    if not allow_closed and not ms["is_open"]:
+        reasons.append(f"NSE market is {ms['state']} ({ms['now_ist']})")
+    if not allow_closed and not ("09:30" <= hhmm <= "14:45"):
+        reasons.append(f"Outside NSE MIS entry window 09:30-14:45 IST (now {hhmm} IST)")
+
+    payload = {
+        "trading_symbol": sym,
+        "exchange": exch,
+        "segment": "CASH",
+        "transaction_type": "BUY",
+        "quantity": qty,
+        "order_type": "MARKET",
+        "product": product,
+        "validity": "DAY",
+        "price": 0.0,
+    }
+    fp = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:16]
+    status = "PASS" if not reasons else "BLOCK"
+    notional = round(qty * entry, 2)
+    est_charges = estimate_intraday_charges(notional) if qty > 0 else 0.0
+    gross_profit = round(qty * reward_per_sh, 2)
+
+    # Persist to workspace trader_in/orders.json + trader_in/state/risk.json for groww-broker handoff
+    if body.get("save_ticket", True):
+        t_dir = ROOT / "trader_in"
+        (t_dir / "state").mkdir(parents=True, exist_ok=True)
+        order_doc = {
+            "generated_at_ist": now.strftime("%Y-%m-%d %H:%M:%S IST"),
+            "currency": "INR",
+            "paper": not live_orders_enabled(),
+            "orders": [{
+                "index": 1,
+                "fingerprint": fp,
+                "symbol": sym,
+                "exchange": exch,
+                "side": "BUY",
+                "quantity": qty,
+                "product": product,
+                "entry": entry,
+                "stop_loss": stop,
+                "take_profit": target,
+                "notional_inr": notional,
+                "margin_required_inr": req_margin,
+                "mis_leverage": mis["mis_leverage"],
+                "max_loss_inr": max_loss_pos,
+                "target_profit_inr": gross_profit,
+                "est_charges_inr": est_charges,
+                "reward_risk": rr,
+                "flat_by_ist": "15:15",
+                "groww_place_order": payload,
+                "why": f"Same-day {product} ({mis['mis_leverage']}x) setup from dashboard",
+            }],
+        }
+        (t_dir / "orders.json").write_text(json.dumps(order_doc, indent=2), encoding="utf-8")
+        risk_doc = {
+            "date": today,
+            "checked_at_ist": now.strftime("%Y-%m-%d %H:%M:%S IST"),
+            "verdicts": [{
+                "index": 1,
+                "symbol": sym,
+                "side": "BUY",
+                "fingerprint": fp,
+                "status": status,
+                "reasons": reasons,
+                "checked_at_ist": now.strftime("%Y-%m-%d %H:%M:%S IST"),
+                "date": today,
+                "is_exit": False,
+            }],
+        }
+        (t_dir / "state" / "risk.json").write_text(json.dumps(risk_doc, indent=2), encoding="utf-8")
+
+    return {
+        "status": status,
+        "reasons": reasons,
+        "fingerprint": fp,
+        "checked_at_ist": now.strftime("%Y-%m-%d %H:%M:%S IST"),
+        "mode": "LIVE_ENABLED_MANUAL_CONFIRM" if live_orders_enabled() else "PAPER_DRY_RUN",
+        "live_orders_enabled": live_orders_enabled(),
+        "notional_inr": notional,
+        "margin_required_inr": req_margin,
+        "available_cash_inr": round(cash, 2),
+        "mis_leverage": mis["mis_leverage"],
+        "max_loss_inr": max_loss_pos,
+        "gross_profit_inr": gross_profit,
+        "est_charges_inr": est_charges,
+        "net_profit_inr": round(gross_profit - est_charges, 2),
+        "reward_risk": rr,
+        "flat_by_ist": "15:15 IST",
+        "groww_place_order": payload,
+    }
+
+
+class DashboardHandler(SimpleHTTPRequestHandler):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, directory=str(STATIC_DIR), **kwargs)
+
+    def log_message(self, format: str, *args) -> None:
+        pass
+
+    def _send_json(self, data: Any, status: int = 200) -> None:
+        raw = json.dumps(data, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def do_GET(self) -> None:
+        parsed = urlparse(self.path)
+        if parsed.path == "/api/status":
+            self._send_json({"market_status": market_status_ist(), "live_orders_enabled": live_orders_enabled()})
+            return
+
+        if parsed.path == "/api/account":
+            qs = parse_qs(parsed.query)
+            inc = qs.get("quotes", ["true"])[0].lower() != "false"
+            try:
+                self._send_json(get_account_bundle(include_holdings_quotes=inc))
+            except Exception as e:
+                self._send_json({"error": str(e)}, status=500)
+            return
+
+        if parsed.path == "/api/picks":
+            qs = parse_qs(parsed.query)
+            refresh = qs.get("refresh", ["false"])[0].lower() == "true"
+            max_loss = float(qs.get("max_loss", ["150"])[0])
+            buf = float(qs.get("buffer", ["0.10"])[0])
+            latest_file = DATA_DIR / "picks_latest.json"
+            today_str = now_ist().strftime("%Y-%m-%d")
+            try:
+                if not refresh and latest_file.exists():
+                    cached = json.loads(latest_file.read_text(encoding="utf-8"))
+                    if cached.get("date") == today_str:
+                        self._send_json(cached)
+                        return
+                with SCAN_LOCK:
+                    res = run_daily_mis_scan(SESSION, max_loss_inr=max_loss, cash_buffer_pct=buf)
+                self._send_json(res)
+            except Exception as e:
+                self._send_json({"error": str(e)}, status=500)
+            return
+
+        if parsed.path == "/api/paper/status":
+            qs = parse_qs(parsed.query)
+            refresh = qs.get("refresh", ["true"])[0].lower() != "false"
+            try:
+                with PAPER_LOCK:
+                    self._send_json(get_dashboard_paper_state(SESSION, refresh_quotes=refresh))
+            except Exception as e:
+                self._send_json({"error": str(e)}, status=500)
+            return
+
+        if parsed.path == "/api/quote":
+            qs = parse_qs(parsed.query)
+            sym = (qs.get("symbol", [""])[0] or "").strip().upper()
+            if not sym:
+                self._send_json({"error": "symbol required"}, status=400)
+                return
+            try:
+                q = SESSION.get_quote_with_fallback(sym, "NSE", "CASH")
+                ltp = float(q.get("ltp") or 0.0)
+                mis = fetch_groww_mis_margin(SESSION, sym, ltp) if ltp > 0 else {}
+                candles = SESSION.get_candles_with_fallback(sym, "NSE", "CASH", interval="5m", range_str="1d")
+                self._send_json({"quote": q, "mis": mis, "bars": (candles.get("bars") or [])[-60:]})
+            except Exception as e:
+                self._send_json({"error": str(e)}, status=500)
+            return
+
+        super().do_GET()
+
+    def do_POST(self) -> None:
+        parsed = urlparse(self.path)
+        length = int(self.headers.get("Content-Length", "0"))
+        raw = self.rfile.read(length) if length > 0 else b"{}"
+        try:
+            body = json.loads(raw.decode("utf-8"))
+        except Exception:
+            self._send_json({"error": "Invalid JSON body"}, status=400)
+            return
+
+        if parsed.path == "/api/risk-check":
+            try:
+                self._send_json(evaluate_risk_and_ticket(body))
+            except Exception as e:
+                self._send_json({"error": str(e)}, status=500)
+            return
+
+        if parsed.path == "/api/paper/enter":
+            try:
+                with PAPER_LOCK:
+                    mark_and_manage_open_trades(SESSION)
+                    res = enter_new_quick_trades(
+                        SESSION,
+                        max_new=int(body.get("max_new", 2)),
+                        allow_closed=bool(body.get("allow_closed", False)),
+                    )
+                    st = get_dashboard_paper_state(SESSION, refresh_quotes=False)
+                self._send_json({"action": res, "state": st})
+            except Exception as e:
+                self._send_json({"error": str(e)}, status=500)
+            return
+
+        if parsed.path == "/api/paper/close":
+            try:
+                tid = str(body.get("trade_id", "")).strip()
+                with PAPER_LOCK:
+                    closed = close_trade_by_id(SESSION, tid, reason="MANUAL_EXIT")
+                    st = get_dashboard_paper_state(SESSION, refresh_quotes=False)
+                self._send_json({"closed": closed, "state": st})
+            except Exception as e:
+                self._send_json({"error": str(e)}, status=500)
+            return
+
+        if parsed.path == "/api/paper/eod":
+            try:
+                with PAPER_LOCK:
+                    rep = generate_daily_pnl_report(finalize_session=bool(body.get("finalize", False)), session=SESSION)
+                self._send_json(rep)
+            except Exception as e:
+                self._send_json({"error": str(e)}, status=500)
+            return
+
+        self._send_json({"error": "Not found"}, status=404)
+
+
+def _background_paper_monitor() -> None:
+    """Every 60s during NSE hours, mark open paper trades and scan every 3 min for forming setups."""
+    import time
+
+    last_auto_entry_ts = 0.0
+    while True:
+        try:
+            ms = market_status_ist()
+            now = now_ist()
+            hhmm = now.strftime("%H:%M")
+            if ms["is_open"]:
+                with PAPER_LOCK:
+                    res = mark_and_manage_open_trades(SESSION)
+                    # Scan every 3 minutes (or immediately if a trade just closed!) during 09:30-14:45 IST
+                    just_closed = bool(res.get("closed_now"))
+                    if "09:30" <= hhmm <= "14:45" and (just_closed or (time.time() - last_auto_entry_ts) >= 180):
+                        enter_new_quick_trades(SESSION, max_new=3)
+                        last_auto_entry_ts = time.time()
+                    # At 15:16+ IST, finalize daily report automatically
+                    if hhmm >= "15:16":
+                        generate_daily_pnl_report(finalize_session=True, session=SESSION)
+        except Exception:
+            pass
+        time.sleep(15)
+
+
+def main() -> None:
+    port = int(os.environ.get("GROWW_DASHBOARD_PORT", "8765"))
+    server = ThreadingHTTPServer(("127.0.0.1", port), DashboardHandler)
+    threading.Thread(target=_background_paper_monitor, daemon=True).start()
+    url = f"http://127.0.0.1:{port}"
+    print(f"Groww NSE/BSE Intraday MIS Dashboard running at {url}")
+    print("Background 60s Paper Trade Monitor: ACTIVE (₹10,000 MIS quick-trade learner)")
+    print("Safety mode: READ-ONLY / PAPER-FIRST (never auto-places live orders)")
+    if "--open" in sys.argv:
+        threading.Timer(1.0, lambda: webbrowser.open(url)).start()
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\nShutting down dashboard server...")
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()
