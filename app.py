@@ -27,9 +27,11 @@ STATIC_DIR = ROOT / "static"
 DATA_DIR = ROOT / "data"
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 
+LOCAL_PLUGIN_SERVER = ROOT / "groww-trader-plugin" / "server"
 PLUGIN_SERVER = Path(os.path.expanduser("~")) / ".gemini" / "config" / "plugins" / "groww-trader" / "server"
-if str(PLUGIN_SERVER) not in sys.path:
-    sys.path.insert(0, str(PLUGIN_SERVER))
+for _srv in (PLUGIN_SERVER, LOCAL_PLUGIN_SERVER):
+    if _srv.exists() and str(_srv) not in sys.path:
+        sys.path.insert(0, str(_srv))
 
 from groww_client import GrowwSession, live_orders_enabled, market_status_ist, now_ist, sanitize_json
 from paper_engine import (

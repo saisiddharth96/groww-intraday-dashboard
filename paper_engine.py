@@ -39,9 +39,11 @@ REPORTS_DIR.mkdir(parents=True, exist_ok=True)
 LEDGER_PATH = DATA_DIR / "paper_ledger.json"
 LEARN_PATH = DATA_DIR / "learning_state.json"
 
+LOCAL_PLUGIN_SERVER = ROOT / "groww-trader-plugin" / "server"
 PLUGIN_SERVER = Path(os.path.expanduser("~")) / ".gemini" / "config" / "plugins" / "groww-trader" / "server"
-if str(PLUGIN_SERVER) not in sys.path:
-    sys.path.insert(0, str(PLUGIN_SERVER))
+for _srv in (PLUGIN_SERVER, LOCAL_PLUGIN_SERVER):
+    if _srv.exists() and str(_srv) not in sys.path:
+        sys.path.insert(0, str(_srv))
 
 from groww_client import GrowwSession, IST, market_status_ist, now_ist, sanitize_json
 from scanner_engine import (
