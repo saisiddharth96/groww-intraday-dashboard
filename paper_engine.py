@@ -445,6 +445,23 @@ def _quick_candidate_analyze(
     if tw_stat and tw_stat.get("trades", 0) >= 2:
         hist_adj += max(-0.5, min(0.5, tw_stat.get("avg_r", 0.0) * 0.4))
 
+    # Incorporate live news sentiment (t.me/moneypurseadv + Indian market RSS)
+    news_sent = 0.0
+    news_sev = "NONE"
+    try:
+        import news_engine as _ne
+        ns = _ne.get_symbol_sentiment(sym)
+        news_sent = float(ns.get("score", 0.0))
+        news_sev = str(ns.get("max_severity", "NONE"))
+        if news_sev == "HIGH" and news_sent <= -0.5:
+            return None  # Hard-block longs on high-severity bearish news
+        if news_sent >= 0.35:
+            tags.append("NEWS_BULL")
+        elif news_sent <= -0.35:
+            tags.append("NEWS_BEAR")
+    except Exception:
+        pass
+
     score = (
         w["setup_vwap_momentum"] * 1.0
         + (w["setup_orb_breakout"] if "ORB_LONG" in tags else 0.0)
@@ -455,6 +472,7 @@ def _quick_candidate_analyze(
         + w["high_leverage_bonus"] * (1.0 if mis["mis_leverage"] >= 4.0 else 0.3)
         + w["charge_efficiency"] * (1.0 - charge_ratio)
         + hist_adj
+        + news_sent * 0.8
     )
 
     # Build ML feature vector and predict calibrated win probability BEFORE entry!

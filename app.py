@@ -9,6 +9,7 @@ Read-only & paper-first by default:
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import math
@@ -34,6 +35,8 @@ for _srv in (PLUGIN_SERVER, LOCAL_PLUGIN_SERVER):
         sys.path.insert(0, str(_srv))
 
 from groww_client import GrowwSession, live_orders_enabled, market_status_ist, now_ist, sanitize_json
+import email_sender
+import news_engine
 from options_engine import (
     close_opt_trade_by_id,
     enter_option_paper_trade,
@@ -48,6 +51,7 @@ from paper_engine import (
     mark_and_manage_open_trades,
 )
 from scanner_engine import estimate_intraday_charges, fetch_groww_mis_margin, run_daily_mis_scan
+import telegram_bot
 
 SESSION = GrowwSession()
 SCAN_LOCK = threading.Lock()
@@ -301,8 +305,39 @@ class DashboardHandler(SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
+    def _check_auth(self) -> bool:
+        """Enforce HTTP Basic Auth when DASHBOARD_PASSWORD is set (for cloud deployment)."""
+        expected_pw = (os.environ.get("DASHBOARD_PASSWORD") or "").strip()
+        if not expected_pw:
+            return True
+        auth = self.headers.get("Authorization") or ""
+        if auth.startswith("Basic "):
+            try:
+                decoded = base64.b64decode(auth[6:]).decode("utf-8", errors="ignore")
+                _, pw = decoded.split(":", 1) if ":" in decoded else ("", decoded)
+                if pw == expected_pw:
+                    return True
+            except Exception:
+                pass
+        self.send_response(401)
+        self.send_header("WWW-Authenticate", 'Basic realm="Groww Intraday MIS Desk"')
+        self.end_headers()
+        self.wfile.write(b"Authentication required")
+        return False
+
     def do_GET(self) -> None:
+        if not self._check_auth():
+            return
         parsed = urlparse(self.path)
+        if parsed.path == "/api/news":
+            qs = parse_qs(parsed.query)
+            refresh = qs.get("refresh", ["false"])[0].lower() == "true"
+            try:
+                self._send_json(news_engine.fetch_all_news(force_refresh=refresh))
+            except Exception as e:
+                self._send_json({"error": str(e)}, status=500)
+            return
+
         if parsed.path == "/api/status":
             self._send_json({"market_status": market_status_ist(), "live_orders_enabled": live_orders_enabled()})
             return
@@ -375,6 +410,8 @@ class DashboardHandler(SimpleHTTPRequestHandler):
         super().do_GET()
 
     def do_POST(self) -> None:
+        if not self._check_auth():
+            return
         parsed = urlparse(self.path)
         length = int(self.headers.get("Content-Length", "0"))
         raw = self.rfile.read(length) if length > 0 else b"{}"
@@ -455,44 +492,105 @@ class DashboardHandler(SimpleHTTPRequestHandler):
 
 
 def _background_paper_monitor() -> None:
-    """Every 15s during NSE hours, mark equity + option paper trades and scan every 3 min for forming setups."""
+    """Every 15s during NSE hours: monitor equity + option trades, scan news/setups, send Telegram alerts & EOD email."""
     import time
 
     last_auto_entry_ts = 0.0
+    last_news_ts = 0.0
+    eod_sent_date = None
+    seen_news_alerts = set()
+
     while True:
         try:
             ms = market_status_ist()
             now = now_ist()
+            today = now.strftime("%Y-%m-%d")
             hhmm = now.strftime("%H:%M")
+
+            # Refresh Indian market + Telegram news every 5 minutes during market hours
+            if ms["is_open"] and (time.time() - last_news_ts) >= 300:
+                news_engine.fetch_all_news(force_refresh=True)
+                last_news_ts = time.time()
+
             if ms["is_open"]:
                 with PAPER_LOCK:
                     res = mark_and_manage_open_trades(SESSION)
                     ores = manage_open_option_trades()
-                    # Scan every 3 minutes (or immediately if a trade just closed!) during 09:30-14:45 IST
+
+                    # Instant Telegram push on every closed Equity / Option trade
+                    for c in res.get("closed_now", []):
+                        icon = "🟢" if c["net_pnl_inr"] > 0 else "🔴"
+                        telegram_bot.send_alert(
+                            f"{icon} <b>EQUITY EXIT: {c['symbol']}</b> ({c['exit_reason']})\n"
+                            f"₹{c['entry_price']:.2f} → ₹{c['exit_price']:.2f} ({c['hold_minutes']}m) | "
+                            f"Net <b>₹{c['net_pnl_inr']:+.2f}</b> (Chg ₹{c['charges']['total_charges']:.2f})"
+                        )
+                    for c in ores.get("closed_now", []):
+                        icon = "🟢" if c["net_pnl_inr"] > 0 else "🔴"
+                        telegram_bot.send_alert(
+                            f"{icon} <b>OPTION EXIT: {c['contract']}</b> ({c['exit_reason']})\n"
+                            f"₹{c['entry_price']:.2f} → ₹{c['exit_price']:.2f} ({c['hold_minutes']}m) | "
+                            f"Net <b>₹{c['net_pnl_inr']:+.2f}</b> ({c['roi_pct']:+.1f}%, Chg ₹{c['charges']['total_charges']:.2f})"
+                        )
+
+                    # Alert on breaking bearish news hitting open equity positions
+                    open_syms = [t["symbol"] for t in res.get("ledger", {}).get("open_trades", [])]
+                    for na in news_engine.check_open_position_news_alerts(open_syms):
+                        nkey = (today, na["headline"][:60])
+                        if nkey not in seen_news_alerts:
+                            seen_news_alerts.add(nkey)
+                            telegram_bot.send_alert(
+                                f"⚠️ <b>BEARISH NEWS ALERT</b> [{','.join(na['matched_symbols'])}]\n"
+                                f"{na['headline']} ({na['source']})"
+                            )
+
+                    # Autonomous entries every 3 minutes (or immediately after a trade closes) unless /pause active
                     just_closed = bool(res.get("closed_now")) or bool(ores.get("closed_now"))
-                    if "09:30" <= hhmm <= "14:45" and (just_closed or (time.time() - last_auto_entry_ts) >= 180):
-                        enter_new_quick_trades(SESSION, max_new=3)
-                        enter_option_paper_trade()
+                    if (not telegram_bot.is_paused()) and "09:30" <= hhmm <= "14:45" and (just_closed or (time.time() - last_auto_entry_ts) >= 180):
+                        en_eq = enter_new_quick_trades(SESSION, max_new=3)
+                        for t in en_eq.get("entered", []):
+                            telegram_bot.send_alert(
+                                f"⚡ <b>EQUITY ENTRY: {t['symbol']}</b> ({t['mis_leverage']}x MIS)\n"
+                                f"Qty {t['quantity']} @ ₹{t['entry_price']:.2f} | SL ₹{t['stop_loss']:.2f} | ML WinP {t.get('predicted_win_prob', 50)}%"
+                            )
+                        en_opt = enter_option_paper_trade()
+                        if en_opt.get("entered"):
+                            ot = en_opt["entered"]
+                            telegram_bot.send_alert(
+                                f"⚡ <b>OPTION ENTRY: {ot['contract']}</b>\n"
+                                f"1 lot ({ot['quantity']}) @ ₹{ot['entry_price']:.2f} (₹{ot['lot_cost_inr']:,.0f}) | SL ₹{ot['stop_loss']:.2f} | ML WinP {ot.get('predicted_win_prob', 50)}%"
+                            )
                         last_auto_entry_ts = time.time()
-                    # At 15:16+ IST, finalize daily report automatically (both equity & options)
-                    if hhmm >= "15:16":
+
+                    # At 15:16+ IST, finalize daily session, run post-exit audits, email HTML report & push Telegram summary
+                    if hhmm >= "15:16" and eod_sent_date != today:
                         manage_open_option_trades(force_close_reason="EOD_1515_CLOSE")
-                        generate_daily_pnl_report(finalize_session=True, session=SESSION)
+                        rep = generate_daily_pnl_report(finalize_session=True, session=SESSION)
+                        subj = f"Groww Paper P&L Statement - {today} (Session {rep['summary']['session_number']}/30 Final)"
+                        email_sender.send_html_report(rep["html_report_path"], subj)
+                        telegram_bot.send_alert(
+                            f"📊 <b>Session {rep['summary']['session_number']}/30 Closed Flat ({today})</b>\n"
+                            f"Equity Net: ₹{rep['summary']['net_pnl_inr']:+.2f} (Charges ₹{rep['summary']['charges_breakdown']['total_charges']:.2f})\n"
+                            f"Full HTML report saved &amp; emailed."
+                        )
+                        eod_sent_date = today
         except Exception:
             pass
         time.sleep(15)
 
 
 def main() -> None:
+    host = os.environ.get("GROWW_DASHBOARD_HOST", "127.0.0.1")
     port = int(os.environ.get("GROWW_DASHBOARD_PORT", "8765"))
-    server = ThreadingHTTPServer(("127.0.0.1", port), DashboardHandler)
+    server = ThreadingHTTPServer((host, port), DashboardHandler)
     threading.Thread(target=_background_paper_monitor, daemon=True).start()
-    url = f"http://127.0.0.1:{port}"
+    telegram_bot.start_polling_thread()
+    url = f"http://{host}:{port}"
     print(f"Groww NSE/BSE Intraday MIS Dashboard running at {url}")
-    print("Background 60s Paper Trade Monitor: ACTIVE (₹10,000 MIS quick-trade learner)")
-    print("Safety mode: READ-ONLY / PAPER-FIRST (never auto-places live orders)")
+    print(f"Auth: {'ENABLED (DASHBOARD_PASSWORD)' if os.environ.get('DASHBOARD_PASSWORD') else 'LOCAL OPEN'} | Telegram: {'ACTIVE' if telegram_bot.is_configured() else 'NOT CONFIGURED'}")
+    print("Background 15s Paper + Options + News Monitor: ACTIVE")
     if "--open" in sys.argv:
-        threading.Timer(1.0, lambda: webbrowser.open(url)).start()
+        threading.Timer(1.0, lambda: webbrowser.open(f"http://127.0.0.1:{port}")).start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:

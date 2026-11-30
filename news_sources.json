@@ -1,0 +1,27 @@
+{
+  "telegram_channels": [
+    "moneypurseadv"
+  ],
+  "rss_feeds": [
+    {
+      "name": "ET Markets",
+      "url": "https://economictimes.indiatimes.com/markets/rssfeeds/1977021501.cms"
+    },
+    {
+      "name": "ET Stocks",
+      "url": "https://economictimes.indiatimes.com/markets/stocks/rssfeeds/2146842.cms"
+    },
+    {
+      "name": "LiveMint Markets",
+      "url": "https://www.livemint.com/rss/markets"
+    },
+    {
+      "name": "Moneycontrol Market",
+      "url": "https://www.moneycontrol.com/rss/marketreports.xml"
+    },
+    {
+      "name": "Business Standard Markets",
+      "url": "https://www.business-standard.com/rss/markets-106.rss"
+    }
+  ]
+}

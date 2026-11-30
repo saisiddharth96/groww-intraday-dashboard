@@ -711,6 +711,65 @@ document.getElementById("btnOptEnterCE").addEventListener("click", () => trigger
 document.getElementById("btnOptEnterPE").addEventListener("click", () => triggerOptEnter("PE"));
 document.getElementById("btnOptRefresh").addEventListener("click", () => loadOptions(true));
 
+async function loadNews(forceRefresh = false) {
+  const btn = document.getElementById("btnRefreshNews");
+  if (btn) btn.disabled = true;
+  try {
+    const r = await fetch(`/api/news?refresh=${forceRefresh ? "true" : "false"}&limit=40`);
+    const d = await r.json();
+    if (d.error) return;
+    renderNews(d);
+  } catch (e) {
+    console.warn("News fetch error:", e);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+function renderNews(d) {
+  const items = d.items || [];
+  const badge = document.getElementById("newsBadge");
+  if (badge) badge.textContent = d.total_items || items.length;
+  const macro = document.getElementById("newsMacroPill");
+  if (macro) {
+    const score = Number(d.macro_sentiment_score || 0);
+    macro.textContent = `Macro: ${score >= 0 ? "+" : ""}${score.toFixed(2)} (${d.macro_sentiment || "NEUTRAL"})`;
+    macro.className = "tag " + (score >= 0.2 ? "tag-green" : score <= -0.2 ? "tag-amber" : "");
+  }
+  const sumEl = document.getElementById("newsSummaryLine");
+  if (sumEl && d.fetched_at_ist) {
+    sumEl.textContent = `Last updated: ${d.fetched_at_ist} • ${d.total_items || items.length} headlines across Telegram (@${(d.telegram_channels || []).join(", @")}) & Indian RSS`;
+  }
+  const tbody = document.getElementById("newsTbody");
+  if (!tbody) return;
+  if (!items.length) {
+    tbody.innerHTML = `<tr><td colspan="6" class="empty-row">No news headlines fetched yet. Click Refresh News.</td></tr>`;
+    return;
+  }
+  tbody.innerHTML = items.map((it) => {
+    const sent = Number(it.sentiment_score || 0);
+    const sCls = sent >= 0.25 ? "tag-green" : sent <= -0.25 ? "tag-amber" : "";
+    const syms = (it.symbols || []).slice(0, 4).join(", ") || ((it.macro_tags || []).length ? it.macro_tags.slice(0, 2).join(", ") : "—");
+    const ts = (it.published_ist || "").slice(-8, -3) || "—";
+    const titleHtml = it.url
+      ? `<a href="${it.url}" target="_blank" rel="noopener noreferrer" style="color:inherit;text-decoration:none;">${it.title}</a>`
+      : it.title;
+    return `
+      <tr>
+        <td class="num">${ts}</td>
+        <td><span class="tag">${it.source || ""}</span></td>
+        <td><span class="tag ${sCls}">${it.sentiment || "NEUTRAL"} (${sent >= 0 ? "+" : ""}${sent.toFixed(2)})</span></td>
+        <td>${it.severity || "LOW"}</td>
+        <td><strong>${syms}</strong></td>
+        <td>${titleHtml}</td>
+      </tr>
+    `;
+  }).join("");
+}
+
+const btnNews = document.getElementById("btnRefreshNews");
+if (btnNews) btnNews.addEventListener("click", () => loadNews(true));
+
 // Boot & Real-Time Auto-Refresh Loops
 updateISTClock();
 setInterval(updateISTClock, 1000);
@@ -718,6 +777,8 @@ setInterval(updateISTClock, 1000);
 setInterval(() => { loadPaper(true); loadOptions(false); }, 15000);
 // Live Groww Cash & Open Positions: every 60 seconds
 setInterval(() => loadAccount(), 60000);
+// Live News & Sentiment: every 3 minutes
+setInterval(() => loadNews(false), 180000);
 // Fresh NIFTY 500 MIS Picks + Option Chain scan: every 3 minutes while market is open
 setInterval(() => {
   if (state.account?.market_status?.is_open) {
@@ -727,5 +788,5 @@ setInterval(() => {
 }, 180000);
 (async () => {
   await loadAccount();
-  await Promise.all([loadPicks(false), loadPaper(true), loadOptions(false)]);
+  await Promise.all([loadPicks(false), loadPaper(true), loadOptions(false), loadNews(false)]);
 })();

@@ -64,6 +64,7 @@
       <button class="tab active" data-tab="picks">Daily MIS Picks <span class="badge" id="picksBadge">0</span></button>
       <button class="tab" data-tab="paper">Paper Lab (₹20,000 • 30d Learner) <span class="badge" id="paperBadge">0</span></button>
       <button class="tab" data-tab="options">Options Lab (CE / PE • ₹20k) <span class="badge" id="optBadge">0</span></button>
+      <button class="tab" data-tab="news">Live News &amp; Sentiment <span class="badge" id="newsBadge">0</span></button>
       <button class="tab" data-tab="portfolio">My Groww Holdings &amp; Positions <span class="badge" id="holdingsBadge">0</span></button>
     </nav>
 
@@ -441,7 +442,40 @@
       </div>
     </main>
 
-    <!-- TAB 4: PORTFOLIO & POSITIONS -->
+    <!-- TAB 4: LIVE NEWS & SENTIMENT -->
+    <main id="tab-news" class="tab-panel">
+      <div class="panel">
+        <div class="panel-head">
+          <div>
+            <h2>Live Indian Market News &amp; Telegram Intelligence</h2>
+            <p class="muted" id="newsSummaryLine">Sources: t.me/moneypurseadv + ET Markets, LiveMint, Moneycontrol, Business Standard</p>
+          </div>
+          <div style="display:flex; gap:8px; align-items:center;">
+            <span class="tag" id="newsMacroPill">Macro: —</span>
+            <button class="btn btn-ghost" id="btnRefreshNews">↻ Refresh News</button>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Time (IST)</th>
+                <th>Source</th>
+                <th>Sentiment</th>
+                <th>Severity</th>
+                <th>Symbols</th>
+                <th>Headline</th>
+              </tr>
+            </thead>
+            <tbody id="newsTbody">
+              <tr><td colspan="6" class="empty-row">Loading live market news…</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </main>
+
+    <!-- TAB 5: PORTFOLIO & POSITIONS -->
     <main id="tab-portfolio" class="tab-panel">
       <div class="panel" style="margin-bottom: 16px;">
         <div class="panel-head">
