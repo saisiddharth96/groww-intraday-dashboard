@@ -681,11 +681,12 @@ function renderOptions(d) {
 
   const cBody = document.getElementById("optClosedTbody");
   if (!d.closed_trades.length) {
-    cBody.innerHTML = `<tr><td colspan="4" class="empty-row">No closed option trades yet.</td></tr>`;
+    cBody.innerHTML = `<tr><td colspan="5" class="empty-row">No closed option trades yet.</td></tr>`;
   } else {
     cBody.innerHTML = d.closed_trades.map((t) => `
       <tr>
-        <td><strong>${t.contract}</strong><div class="sym-sub">${t.entry_hhmm}→${t.exit_hhmm}</div></td>
+        <td style="white-space:nowrap;"><strong>${t.date || "—"}</strong><div class="sym-sub">${t.entry_hhmm || "—"} → ${t.exit_hhmm || "—"} IST</div></td>
+        <td><strong>${t.contract}</strong><div class="sym-sub">₹${Number(t.entry_price || 0).toFixed(2)} → ₹${Number(t.exit_price || 0).toFixed(2)}</div></td>
         <td class="num">${t.hold_minutes}m</td>
         <td class="num"><strong class="${t.net_pnl_inr >= 0 ? "pos" : "neg"}">${fmtSignedINR(t.net_pnl_inr)}</strong><div class="sym-sub">${t.roi_pct >= 0 ? "+" : ""}${t.roi_pct}%</div></td>
         <td><span class="tag">${t.exit_reason}</span></td>
