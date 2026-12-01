@@ -347,7 +347,7 @@ def scan_options_setups(capital_inr: float = STARTING_CAPITAL_INR, symbol: str =
 
         for r in ch["rows"]:
             strike = int(r.get("strikePrice") or 0)
-            if abs(strike - spot) > 300:
+            if abs(strike - spot) > 500:
                 continue
             for opt_type in ("CE", "PE"):
                 leg = r.get(opt_type)
@@ -371,10 +371,10 @@ def scan_options_setups(capital_inr: float = STARTING_CAPITAL_INR, symbol: str =
                 if vol < 500 or oi < 3000:
                     continue
 
-                # Moneyness distance from spot
+                # Moneyness distance from spot (wider for 7-28 DTE expiries)
                 dist = (strike - spot) if opt_type == "CE" else (spot - strike)
-                if dist < -100 or dist > 200:
-                    continue  # focus on ATM and 1-3 strikes OTM
+                if dist < -150 or dist > 450:
+                    continue
 
                 moneyness = "ATM" if abs(dist) <= 35 else ("ITM" if dist < 0 else "OTM")
                 # Enforce exact -5% max loss / +10%+ trailing profit caps on deployed premium
