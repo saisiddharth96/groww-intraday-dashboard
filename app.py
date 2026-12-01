@@ -695,19 +695,25 @@ def _background_paper_monitor() -> None:
                     # Autonomous entries every 3 minutes (or immediately after a trade closes) unless /pause active
                     just_closed = bool(res.get("closed_now")) or bool(ores.get("closed_now"))
                     if (not telegram_bot.is_paused()) and "09:30" <= hhmm <= "14:45" and (just_closed or (time.time() - last_auto_entry_ts) >= 180):
-                        en_eq = enter_new_quick_trades(SESSION, max_new=3)
-                        for t in en_eq.get("entered", []):
-                            telegram_bot.send_alert(
-                                f"⚡ <b>EQUITY ENTRY: {t['symbol']}</b> ({t['mis_leverage']}x MIS)\n"
-                                f"Qty {t['quantity']} @ ₹{t['entry_price']:.2f} | SL ₹{t['stop_loss']:.2f} | ML WinP {t.get('predicted_win_prob', 50)}%"
-                            )
-                        en_opt = enter_option_paper_trade()
-                        if en_opt.get("entered"):
-                            ot = en_opt["entered"]
-                            telegram_bot.send_alert(
-                                f"⚡ <b>OPTION ENTRY: {ot['contract']}</b>\n"
-                                f"1 lot ({ot['quantity']}) @ ₹{ot['entry_price']:.2f} (₹{ot['lot_cost_inr']:,.0f}) | SL ₹{ot['stop_loss']:.2f} | ML WinP {ot.get('predicted_win_prob', 50)}%"
-                            )
+                        try:
+                            en_eq = enter_new_quick_trades(SESSION, max_new=3)
+                            for t in en_eq.get("entered", []):
+                                telegram_bot.send_alert(
+                                    f"⚡ <b>EQUITY ENTRY: {t['symbol']}</b> ({t['mis_leverage']}x MIS)\n"
+                                    f"Qty {t['quantity']} @ ₹{t['entry_price']:.2f} | SL ₹{t['stop_loss']:.2f} | ML WinP {t.get('predicted_win_prob', 50)}%"
+                                )
+                        except Exception as eq_err:
+                            print(f"[AUTO-ENTRY EQUITY ERR] {eq_err}", file=sys.stderr, flush=True)
+                        try:
+                            en_opt = enter_option_paper_trade()
+                            if en_opt.get("entered"):
+                                ot = en_opt["entered"]
+                                telegram_bot.send_alert(
+                                    f"⚡ <b>OPTION ENTRY: {ot['contract']}</b>\n"
+                                    f"1 lot ({ot['quantity']}) @ ₹{ot['entry_price']:.2f} (₹{ot['lot_cost_inr']:,.0f}) | SL ₹{ot['stop_loss']:.2f} | ML WinP {ot.get('predicted_win_prob', 50)}%"
+                                )
+                        except Exception as opt_err:
+                            print(f"[AUTO-ENTRY OPTION ERR] {opt_err}", file=sys.stderr, flush=True)
                         last_auto_entry_ts = time.time()
 
                     # At 15:16+ IST, finalize daily session, run post-exit audits, email HTML report & push Telegram summary

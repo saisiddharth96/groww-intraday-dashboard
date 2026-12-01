@@ -790,7 +790,10 @@ def enter_new_quick_trades(session: GrowwSession, max_new: int = 2, allow_closed
     shortlist.sort(key=lambda x: x[1], reverse=True)
     top_syms = [s for s, _ in shortlist[:22]]
 
-    _ = session.client
+    try:
+        _ = session.client
+    except Exception:
+        pass
     candidates = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=6) as ex:
         futs = [

@@ -141,24 +141,34 @@ class GrowwSession:
         api_key = _get_win_user_env("GROWW_API_KEY")
         api_secret = _get_win_user_env("GROWW_API_SECRET")
 
-        use_totp = (mode == "totp" or (not api_key and totp_token)) and bool(totp_token and totp_secret)
+        use_totp = (mode != "secret") and bool(totp_token and totp_secret)
+
+        # Backoff after rate-limit / auth error so we never hammer Groww's token endpoint
+        retry_after = getattr(self, "_auth_retry_after", 0.0)
+        if time.time() < retry_after:
+            raise RuntimeError(f"Groww auth cooling down for {int(retry_after - time.time())}s")
 
         with contextlib.redirect_stdout(sys.stderr):
-            if use_totp:
-                import pyotp
+            try:
+                if use_totp:
+                    import pyotp
 
-                clean_secret = "".join(ch for ch in totp_secret if ch.isalnum()).upper()
-                otp = pyotp.TOTP(clean_secret).now()
-                token = GrowwAPI.get_access_token(api_key=totp_token.strip(), totp=otp)
-                self._auth_mode = "totp"
-            elif api_key and api_secret:
-                token = GrowwAPI.get_access_token(api_key=api_key.strip(), secret=api_secret.strip())
-                self._auth_mode = "secret"
-            else:
-                raise RuntimeError(
-                    "Groww credentials not found. Set GROWW_API_KEY + GROWW_API_SECRET "
-                    "(or GROWW_TOTP_TOKEN + GROWW_TOTP_SECRET) using scripts/rotate_keys.ps1."
-                )
+                    clean_secret = "".join(ch for ch in totp_secret if ch.isalnum()).upper()
+                    otp = pyotp.TOTP(clean_secret).now()
+                    token = GrowwAPI.get_access_token(api_key=totp_token.strip(), totp=otp)
+                    self._auth_mode = "totp"
+                elif api_key and api_secret:
+                    token = GrowwAPI.get_access_token(api_key=api_key.strip(), secret=api_secret.strip())
+                    self._auth_mode = "secret"
+                else:
+                    raise RuntimeError(
+                        "Groww credentials not found. Set GROWW_API_KEY + GROWW_API_SECRET "
+                        "(or GROWW_TOTP_TOKEN + GROWW_TOTP_SECRET) using scripts/rotate_keys.ps1."
+                    )
+            except Exception:
+                self._auth_retry_after = time.time() + 60.0
+                raise
+            self._auth_retry_after = 0.0
             self._client = GrowwAPI(token)
             self._authed_at = time.time()
             self._authed_day_key = self._groww_session_day_key()
