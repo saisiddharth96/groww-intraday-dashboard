@@ -323,6 +323,18 @@ def scan_options_setups(capital_inr: float = STARTING_CAPITAL_INR, symbol: str =
     except Exception:
         pass
 
+    # Blend live intraday breaking news macro sentiment all day (09:15-15:15 IST)
+    try:
+        import news_engine as _ne
+        nd = _ne.fetch_all_news(force_refresh=False)
+        m_sc = float(nd.get("macro_sentiment_score") or 0.0)
+        if m_sc >= 0.35:
+            bull_score += 1
+        elif m_sc <= -0.35:
+            bull_score -= 1
+    except Exception:
+        pass
+
     if bull_score >= 2:
         bias = "BULLISH_CE"
     elif bull_score <= -2:

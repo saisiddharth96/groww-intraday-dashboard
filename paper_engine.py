@@ -802,6 +802,17 @@ def enter_new_quick_trades(session: GrowwSession, max_new: int = 2, allow_closed
     shortlist.sort(key=lambda x: x[1], reverse=True)
     top_syms = [s for s, _ in shortlist[:22]]
 
+    # Proactively inject NIFTY 500 stocks with live breaking bullish news into the candidate shortlist!
+    try:
+        import news_engine as _ne
+        nd = _ne.fetch_all_news(force_refresh=False)
+        for nsym, nscore in (nd.get("symbol_sentiment") or {}).items():
+            if float(nscore) >= 0.45 and nsym in meta_map and nsym not in open_syms and nsym not in top_syms:
+                top_syms.insert(0, nsym)
+        top_syms = top_syms[:26]
+    except Exception:
+        pass
+
     try:
         _ = session.client
     except Exception:

@@ -474,10 +474,14 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                 for l in (opt_pol.get("audit_notes") or [])[:15]:
                     lessons.append({"category": "Options Audit", "text": l})
 
-                # ML summary
+                # ML summary (reads both live_calibration/live_updates and legacy live_history)
+                live_cal = ml_state.get("live_calibration") or {}
                 live_hist = ml_state.get("live_history") or []
-                briers = [float(x["brier"]) for x in live_hist if "brier" in x]
-                avg_brier = round(sum(briers) / len(briers), 4) if briers else None
+                live_cnt = int(ml_state.get("live_updates") or live_cal.get("count") or len(live_hist))
+                avg_brier = live_cal.get("avg_brier")
+                if avg_brier is None and live_hist:
+                    briers = [float(x["brier"]) for x in live_hist if "brier" in x]
+                    avg_brier = round(sum(briers) / len(briers), 4) if briers else None
                 feat_names = ml_state.get("feature_names") or []
                 feat_w = ml_state.get("weights") or []
                 top_features = sorted(
@@ -485,6 +489,11 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                     key=lambda x: abs(x["weight"]),
                     reverse=True,
                 )[:8]
+
+                ep_stats = exit_pol.get("stats") or {}
+                tot_aud = int(ep_stats.get("total_audited") or exit_pol.get("audited_trades") or 0)
+                tot_saved = int(ep_stats.get("good_exits_loss_avoided") or exit_pol.get("saved_downside_count") or 0)
+                tot_missed = int(ep_stats.get("premature_exits") or exit_pol.get("missed_upside_count") or 0)
 
                 self._send_json({
                     "sessions_completed": len(sessions),
@@ -494,24 +503,29 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                     "sessions": list(reversed(sessions)),
                     "ml_model": {
                         "bootstrap_samples": int(ml_state.get("bootstrap_samples") or 0),
-                        "live_samples": len(live_hist),
+                        "live_samples": live_cnt,
                         "avg_brier": avg_brier,
+                        "avg_pred_prob": live_cal.get("avg_pred_prob"),
+                        "actual_win_rate": live_cal.get("actual_win_rate"),
                         "top_features": top_features,
                     },
                     "exit_audit": {
+                        "total_audited": tot_aud,
+                        "total_saved": tot_saved,
+                        "total_missed": tot_missed,
                         "equity": {
-                            "audited": int(exit_pol.get("audited_trades") or 0),
-                            "missed_upside": int(exit_pol.get("missed_upside_count") or 0),
-                            "saved_downside": int(exit_pol.get("saved_downside_count") or 0),
-                            "trail_drop_pct": exit_pol.get("trail_drop_from_peak_pct", 1.5),
-                            "min_hold_mins": exit_pol.get("min_hold_before_momentum_exit_min", 15),
+                            "audited": tot_aud,
+                            "missed_upside": tot_missed,
+                            "saved_downside": tot_saved,
+                            "trail_drop_pct": exit_pol.get("trail_giveback_pct", exit_pol.get("trail_drop_from_peak_pct", 2.3)),
+                            "breakeven_roi_pct": exit_pol.get("breakeven_trigger_roi_pct", 5.0),
                         },
                         "options": {
-                            "audited": int(opt_pol.get("audited_trades") or 0),
-                            "missed_upside": int(opt_pol.get("missed_upside_count") or 0),
-                            "saved_downside": int(opt_pol.get("saved_downside_count") or 0),
-                            "trail_drop_pct": opt_pol.get("trail_drop_from_peak_pct", 3.5),
-                            "min_hold_mins": opt_pol.get("min_hold_before_peak_exit_min", 10),
+                            "audited": 0,
+                            "missed_upside": 0,
+                            "saved_downside": 0,
+                            "trail_drop_pct": opt_pol.get("trail_giveback_pct", opt_pol.get("trail_drop_from_peak_pct", 2.2)),
+                            "breakeven_roi_pct": opt_pol.get("breakeven_trigger_roi_pct", 7.0),
                         },
                     },
                     "equity_weights": eq_learn.get("weights") or {},
@@ -640,9 +654,9 @@ def _background_paper_monitor() -> None:
             today = now.strftime("%Y-%m-%d")
             hhmm = now.strftime("%H:%M")
 
-            # Refresh Indian market + Telegram news every 5 min during market hours,
-            # and every 30 min overnight so we never miss after-hours / global catalysts!
-            if ms["is_open"] and (time.time() - last_news_ts) >= 300:
+            # Refresh Indian market + Telegram news every 2 min during market hours,
+            # and every 30 min overnight so we never miss breaking catalysts!
+            if ms["is_open"] and (time.time() - last_news_ts) >= 120:
                 news_engine.fetch_all_news(force_refresh=True)
                 last_news_ts = time.time()
             elif (not ms["is_open"]) and (time.time() - last_overnight_news_ts) >= 1800:

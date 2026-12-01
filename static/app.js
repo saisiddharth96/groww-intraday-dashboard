@@ -910,17 +910,23 @@ function renderLearnings(d) {
   const mlEl = document.getElementById("lrnMlSamples");
   if (mlEl) mlEl.textContent = `${ml.live_samples || 0} live`;
   const brEl = document.getElementById("lrnMlBrier");
-  if (brEl) brEl.textContent = `Bootstrap: ${ml.bootstrap_samples || 0} • Brier: ${ml.avg_brier ?? "—"}`;
+  if (brEl) {
+    const calTxt = (ml.avg_pred_prob != null && ml.actual_win_rate != null)
+      ? `Pred ${ml.avg_pred_prob}% vs Actual ${ml.actual_win_rate}% • Brier ${ml.avg_brier ?? "—"}`
+      : `Bootstrap: ${ml.bootstrap_samples || 0} • Brier: ${ml.avg_brier ?? "—"}`;
+    brEl.textContent = calTxt;
+  }
 
-  const eqA = (d.exit_audit || {}).equity || {};
-  const optA = (d.exit_audit || {}).options || {};
-  const totAud = (eqA.audited || 0) + (optA.audited || 0);
-  const totSaved = (eqA.saved_downside || 0) + (optA.saved_downside || 0);
-  const totMissed = (eqA.missed_upside || 0) + (optA.missed_upside || 0);
+  const ea = d.exit_audit || {};
+  const eqA = ea.equity || {};
+  const optA = ea.options || {};
+  const totAud = ea.total_audited ?? ((eqA.audited || 0) + (optA.audited || 0));
+  const totSaved = ea.total_saved ?? ((eqA.saved_downside || 0) + (optA.saved_downside || 0));
+  const totMissed = ea.total_missed ?? ((eqA.missed_upside || 0) + (optA.missed_upside || 0));
   const aEl = document.getElementById("lrnAuditSummary");
   if (aEl) aEl.textContent = `${totAud} audited`;
   const arEl = document.getElementById("lrnAuditRatio");
-  if (arEl) arEl.textContent = `Saved ${totSaved} • Missed ${totMissed}`;
+  if (arEl) arEl.textContent = `Saved ${totSaved} • Premature ${totMissed}`;
 
   const tbody = document.getElementById("lrnSessionsTbody");
   const sessions = d.sessions || [];
@@ -944,8 +950,8 @@ function renderLearnings(d) {
   const ac = document.getElementById("lrnAuditCards");
   if (ac) {
     ac.innerHTML = `
-      <div class="mini-stat"><span>Equity Exit Policy</span><strong>Trail -${eqA.trail_drop_pct}% • Hold ≥${eqA.min_hold_mins}m</strong></div>
-      <div class="mini-stat"><span>Options Exit Policy</span><strong>Trail -${optA.trail_drop_pct}% • Hold ≥${optA.min_hold_mins}m</strong></div>
+      <div class="mini-stat"><span>Equity Exit Policy</span><strong>Trail -${eqA.trail_drop_pct}% • BE +${eqA.breakeven_roi_pct ?? 5}%</strong></div>
+      <div class="mini-stat"><span>Options Exit Policy</span><strong>Trail -${optA.trail_drop_pct}% • BE +${optA.breakeven_roi_pct ?? 7}%</strong></div>
     `;
   }
 
