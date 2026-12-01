@@ -63,9 +63,9 @@ STARTING_CAPITAL_INR = 20000.0
 MAX_LOSS_PCT = 5.0
 MAX_PROFIT_PCT = 10.0
 MAX_CONCURRENT_OPT_TRADES = 2  # Up to 2 concurrent NIFTY option slots on ₹20k capital
-MAX_OPT_TRADES_PER_DAY = 10
-COOLDOWN_AFTER_LOSS_MIN = 5
-DAILY_LOSS_STOP_INR = 2000.0
+MAX_OPT_TRADES_PER_DAY = 30    # Paper-learning mode: keep collecting labeled ML samples all session
+COOLDOWN_AFTER_LOSS_MIN = 3
+DAILY_LOSS_STOP_INR = 0.0      # 0 = disabled in paper learning mode (never stop learning mid-day)
 
 NSE_HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
@@ -725,7 +725,7 @@ def enter_option_paper_trade(allow_closed: bool = False, prefer_type: Optional[s
 
     today_closed = [t for t in ledger["closed_trades"] if t["date"] == today]
     today_net = sum(float(t["net_pnl_inr"]) for t in today_closed)
-    if today_net <= -DAILY_LOSS_STOP_INR:
+    if DAILY_LOSS_STOP_INR > 0 and today_net <= -DAILY_LOSS_STOP_INR:
         return {"entered": None, "skipped_reason": f"Options daily loss cap hit (₹{today_net:.2f})."}
     if len(today_closed) >= MAX_OPT_TRADES_PER_DAY:
         return {"entered": None, "skipped_reason": "Max option trades per day reached."}

@@ -61,11 +61,11 @@ TARGET_SESSIONS = 30
 MAX_HOLD_MINUTES = 0            # 0 = no 60m hard exit; always flat same day by 15:15 IST
 MIN_TARGET_HOLD_MINUTES = 15
 MAX_CONCURRENT_TRADES = 3
-MAX_TRADES_PER_DAY = 12
+MAX_TRADES_PER_DAY = 40         # Paper-learning mode: keep collecting labeled ML samples all session
 MAX_LOSS_PCT_PER_TRADE = 5.0    # Hard cap: never lose > 5% of trade margin (or 5% of capital)
 MAX_PROFIT_PCT_PER_TRADE = 10.0 # +10% trailing profit floor (let winners run!)
 MAX_RISK_PER_TRADE_INR = 650.0  # Bounded by 5% of margin deployed per trade on ₹20k capital
-DAILY_LOSS_STOP_INR = 2000.0    # 10.0% daily circuit breaker on ₹20k capital
+DAILY_LOSS_STOP_INR = 0.0       # 0 = disabled in paper learning mode (never stop learning mid-day)
 CASH_BUFFER_PCT = 0.08
 
 
@@ -744,8 +744,9 @@ def enter_new_quick_trades(session: GrowwSession, max_new: int = 2, allow_closed
     today_closed = [t for t in ledger["closed_trades"] if t["date"] == today]
     today_open = [t for t in ledger["open_trades"] if t["date"] == today]
     today_net = sum(float(t["net_pnl_inr"]) for t in today_closed)
-    if today_net <= -float(ledger["config"]["daily_loss_stop_inr"]):
-        return {"entered": [], "skipped_reason": f"Daily loss circuit breaker hit (₹{today_net:.2f} <= -₹{ledger['config']['daily_loss_stop_inr']:.2f})."}
+    daily_stop = float(ledger["config"].get("daily_loss_stop_inr") or 0.0)
+    if daily_stop > 0 and today_net <= -daily_stop:
+        return {"entered": [], "skipped_reason": f"Daily loss circuit breaker hit (₹{today_net:.2f} <= -₹{daily_stop:.2f})."}
 
     total_today = len(today_closed) + len(today_open)
     if total_today >= int(ledger["config"]["max_trades_per_day"]):
