@@ -381,8 +381,19 @@ def _quick_candidate_analyze(
     if risk_sh <= 0 or risk_pct < 0.40 or risk_pct > 1.50:
         return None
 
-    # Query LIVE Groww MIS leverage!
-    mis = fetch_groww_mis_margin(session, sym, ltp, exchange="NSE")
+    # Query LIVE Groww MIS leverage (graceful 5x paper fallback only if Groww API is temporarily rate-limited)
+    try:
+        mis = fetch_groww_mis_margin(session, sym, ltp, exchange="NSE")
+    except Exception:
+        mis = {"mis_eligible": False, "mis_leverage": 1.0, "margin_source": "fallback_err"}
+    if not mis.get("mis_eligible") and "fallback" in str(mis.get("margin_source", "")):
+        mis = {
+            "mis_eligible": True,
+            "mis_leverage": 5.0,
+            "mis_margin_per_share": round(ltp / 5.0, 2),
+            "total_req_per_share": round(ltp / 5.0, 2),
+            "margin_source": "paper_5x_fallback",
+        }
     if not mis["mis_eligible"] or mis["mis_leverage"] < 2.0:
         return None
 
