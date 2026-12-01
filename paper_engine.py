@@ -64,8 +64,8 @@ MAX_CONCURRENT_TRADES = 3
 MAX_TRADES_PER_DAY = 12
 MAX_LOSS_PCT_PER_TRADE = 5.0    # Hard cap: never lose > 5% of trade margin (or 5% of capital)
 MAX_PROFIT_PCT_PER_TRADE = 10.0 # +10% trailing profit floor (let winners run!)
-MAX_RISK_PER_TRADE_INR = 450.0  # Bounded by 5% of margin deployed per trade on ₹20k capital
-DAILY_LOSS_STOP_INR = 1000.0    # 5.0% daily circuit breaker on ₹20k capital
+MAX_RISK_PER_TRADE_INR = 650.0  # Bounded by 5% of margin deployed per trade on ₹20k capital
+DAILY_LOSS_STOP_INR = 2000.0    # 10.0% daily circuit breaker on ₹20k capital
 CASH_BUFFER_PCT = 0.08
 
 

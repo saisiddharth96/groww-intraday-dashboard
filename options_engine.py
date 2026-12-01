@@ -65,7 +65,7 @@ MAX_PROFIT_PCT = 10.0
 MAX_CONCURRENT_OPT_TRADES = 2  # Up to 2 concurrent NIFTY option slots on ₹20k capital
 MAX_OPT_TRADES_PER_DAY = 10
 COOLDOWN_AFTER_LOSS_MIN = 5
-DAILY_LOSS_STOP_INR = 1000.0
+DAILY_LOSS_STOP_INR = 2000.0
 
 NSE_HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
@@ -176,12 +176,11 @@ def fetch_nse_option_chain(symbol: str = "NIFTY", expiry: Optional[str] = None) 
     if not expiries:
         raise RuntimeError(f"No expiries returned by NSE for {symbol}")
 
-    # Pick nearest expiry (if today is expiry and past 13:30 IST, roll to next expiry to avoid extreme 0-DTE theta decay)
+    # Skip 0-DTE expiry day contracts entirely to avoid extreme gamma whipsaws
     now = now_ist()
     today_nse = now.strftime("%d-%b-%Y")
-    chosen_exp = expiry or expiries[0]
-    if not expiry and chosen_exp == today_nse and now.strftime("%H:%M") >= "13:30" and len(expiries) > 1:
-        chosen_exp = expiries[1]
+    non_zero = [e for e in expiries if e != today_nse]
+    chosen_exp = expiry or (non_zero[0] if non_zero else expiries[0])
 
     r2 = opener.open(
         urllib.request.Request(
@@ -194,7 +193,62 @@ def fetch_nse_option_chain(symbol: str = "NIFTY", expiry: Optional[str] = None) 
     rec = oc.get("records") or {}
     rows = rec.get("data") or []
     spot = float(rec.get("underlyingValue") or 0.0)
-    return {"symbol": symbol, "expiry": chosen_exp, "all_expiries": expiries[:4], "spot": spot, "rows": rows}
+    return {"symbol": symbol, "expiry": chosen_exp, "all_expiries": expiries[:6], "spot": spot, "rows": rows}
+
+
+def fetch_all_nse_option_chains(symbol: str = "NIFTY", max_expiries: int = 4, skip_0dte: bool = True) -> Dict[str, Any]:
+    """Fetch live NSE v3 option chains across ALL available non-0-DTE expiries (weekly + monthly)."""
+    cj = http.cookiejar.CookieJar()
+    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+    opener.open(urllib.request.Request("https://www.nseindia.com/option-chain", headers=NSE_HEADERS), timeout=10)
+
+    r1 = opener.open(
+        urllib.request.Request(f"https://www.nseindia.com/api/option-chain-contract-info?symbol={urllib.parse.quote(symbol)}", headers=NSE_HEADERS),
+        timeout=10,
+    )
+    ci = json.loads(r1.read().decode("utf-8"))
+    expiries = ci.get("expiryDates") or []
+    if not expiries:
+        raise RuntimeError(f"No expiries returned by NSE for {symbol}")
+
+    today_nse = now_ist().strftime("%d-%b-%Y")
+    eligible = [e for e in expiries if (not skip_0dte or e != today_nse)]
+    if not eligible:
+        eligible = expiries[:1]
+    target_expiries = eligible[:max_expiries]
+
+    chains: List[Dict[str, Any]] = []
+    spot = 0.0
+    for exp in target_expiries:
+        try:
+            r2 = opener.open(
+                urllib.request.Request(
+                    f"https://www.nseindia.com/api/option-chain-v3?type=Indices&symbol={urllib.parse.quote(symbol)}&expiry={urllib.parse.quote(exp)}",
+                    headers=NSE_HEADERS,
+                ),
+                timeout=12,
+            )
+            oc = json.loads(r2.read().decode("utf-8"))
+            rec = oc.get("records") or {}
+            rows = rec.get("data") or []
+            sp = float(rec.get("underlyingValue") or 0.0)
+            if sp > 0 and spot == 0.0:
+                spot = sp
+            if rows:
+                chains.append({"expiry": exp, "rows": rows, "spot": sp})
+        except Exception:
+            continue
+
+    if not chains:
+        raise RuntimeError(f"Failed to fetch any NSE option chain for {symbol}")
+    return {
+        "symbol": symbol,
+        "primary_expiry": chains[0]["expiry"],
+        "scanned_expiries": [c["expiry"] for c in chains],
+        "all_expiries": expiries[:6],
+        "spot": spot,
+        "chains": chains,
+    }
 
 
 def scan_options_setups(capital_inr: float = STARTING_CAPITAL_INR, symbol: str = "NIFTY") -> Dict[str, Any]:
@@ -211,15 +265,16 @@ def scan_options_setups(capital_inr: float = STARTING_CAPITAL_INR, symbol: str =
     except Exception:
         india_vix, vix_chg_pct = None, None
 
-    chain = fetch_nse_option_chain(symbol=symbol)
-    spot = chain["spot"] or spot_info["spot"]
-    rows = chain["rows"]
+    multi = fetch_all_nse_option_chains(symbol=symbol, max_expiries=4, skip_0dte=True)
+    spot = multi["spot"] or spot_info["spot"]
+    primary_rows = multi["chains"][0]["rows"]
+    chain = {"expiry": multi["primary_expiry"], "all_expiries": multi["scanned_expiries"], "spot": spot, "rows": primary_rows}
 
-    # Compute PCR & Max OI Support/Resistance across strikes near spot (+/- 600 pts)
+    # Compute PCR & Max OI Support/Resistance across strikes near spot (+/- 800 pts) on primary non-0-DTE chain
     total_ce_oi, total_pe_oi = 0, 0
     max_ce_oi, res_strike = -1, None
     max_pe_oi, sup_strike = -1, None
-    for r in rows:
+    for r in primary_rows:
         sp = float(r.get("strikePrice") or 0)
         if abs(sp - spot) > 800:
             continue
@@ -275,94 +330,106 @@ def scan_options_setups(capital_inr: float = STARTING_CAPITAL_INR, symbol: str =
     else:
         bias = "NEUTRAL"
 
-    # Evaluate CE and PE contracts within +/- 250 pts of spot that fit inside capital_inr
+    # Evaluate CE and PE contracts across ALL scanned non-0-DTE expiries within +/- 300 pts of spot
     candidates: List[Dict[str, Any]] = []
-    for r in rows:
-        strike = int(r.get("strikePrice") or 0)
-        if abs(strike - spot) > 300:
-            continue
-        for opt_type in ("CE", "PE"):
-            leg = r.get(opt_type)
-            if not leg:
+    opt_learn = load_opt_learning()
+    ow = opt_learn["weights"]
+    today_date = now.date()
+
+    for ch in multi["chains"]:
+        exp_str = ch["expiry"]
+        try:
+            dte = max(1, (dt.datetime.strptime(exp_str, "%d-%b-%Y").date() - today_date).days)
+        except Exception:
+            dte = 7
+        # Sweet-spot DTE bonus: 3-10 DTE (liquid, controlled gamma) > 11-25 DTE > 26+ DTE
+        dte_bonus = 0.65 if 3 <= dte <= 10 else (0.45 if 11 <= dte <= 25 else 0.15)
+
+        for r in ch["rows"]:
+            strike = int(r.get("strikePrice") or 0)
+            if abs(strike - spot) > 300:
                 continue
-            ltp = float(leg.get("lastPrice") or 0.0)
-            if ltp < 25.0:  # avoid deep-OTM lottery tickets
-                continue
-            lot_cost = round(ltp * lot_size, 2)
-            if lot_cost > capital_inr * 0.96:  # must fit inside ₹10,000 capital
-                continue
+            for opt_type in ("CE", "PE"):
+                leg = r.get(opt_type)
+                if not leg:
+                    continue
+                ltp = float(leg.get("lastPrice") or 0.0)
+                if ltp < 25.0:  # avoid deep-OTM lottery tickets
+                    continue
+                lot_cost = round(ltp * lot_size, 2)
+                if lot_cost > capital_inr * 0.96:  # must fit inside available options capital
+                    continue
 
-            oi = int(leg.get("openInterest") or 0)
-            oi_chg = int(leg.get("changeinOpenInterest") or 0)
-            vol = int(leg.get("totalTradedVolume") or 0)
-            iv = float(leg.get("impliedVolatility") or 0.0)
-            bid = float(leg.get("buyPrice1") or ltp)
-            ask = float(leg.get("sellPrice1") or ltp)
-            spread_pct = round(((ask - bid) / ltp) * 100.0, 2) if (ltp > 0 and ask >= bid > 0) else 0.0
+                oi = int(leg.get("openInterest") or 0)
+                oi_chg = int(leg.get("changeinOpenInterest") or 0)
+                vol = int(leg.get("totalTradedVolume") or 0)
+                iv = float(leg.get("impliedVolatility") or 0.0)
+                bid = float(leg.get("buyPrice1") or ltp)
+                ask = float(leg.get("sellPrice1") or ltp)
+                spread_pct = round(((ask - bid) / ltp) * 100.0, 2) if (ltp > 0 and ask >= bid > 0) else 0.0
 
-            if vol < 1000 or oi < 5000:
-                continue
+                if vol < 500 or oi < 3000:
+                    continue
 
-            # Moneyness distance from spot
-            dist = (strike - spot) if opt_type == "CE" else (spot - strike)
-            if dist < -100 or dist > 200:
-                continue  # focus on ATM and 1-3 strikes OTM
+                # Moneyness distance from spot
+                dist = (strike - spot) if opt_type == "CE" else (spot - strike)
+                if dist < -100 or dist > 200:
+                    continue  # focus on ATM and 1-3 strikes OTM
 
-            moneyness = "ATM" if abs(dist) <= 35 else ("ITM" if dist < 0 else "OTM")
-            # Enforce exact -5% max loss / +10% max profit caps on deployed premium
-            stop_px = round_tick(ltp * (1.0 - MAX_LOSS_PCT / 100.0), tick=0.05, down=True)
-            target_px = round_tick(ltp * (1.0 + MAX_PROFIT_PCT / 100.0), tick=0.05, down=False)
-            chg = compute_groww_options_charges(ltp, target_px, lot_size)
-            max_loss_inr = round((ltp - stop_px) * lot_size + chg["total_charges"], 2)
-            gross_target_inr = round((target_px - ltp) * lot_size, 2)
-            net_target_inr = round(gross_target_inr - chg["total_charges"], 2)
+                moneyness = "ATM" if abs(dist) <= 35 else ("ITM" if dist < 0 else "OTM")
+                # Enforce exact -5% max loss / +10%+ trailing profit caps on deployed premium
+                stop_px = round_tick(ltp * (1.0 - MAX_LOSS_PCT / 100.0), tick=0.05, down=True)
+                target_px = round_tick(ltp * (1.0 + MAX_PROFIT_PCT / 100.0), tick=0.05, down=False)
+                chg = compute_groww_options_charges(ltp, target_px, lot_size)
+                max_loss_inr = round((ltp - stop_px) * lot_size + chg["total_charges"], 2)
+                gross_target_inr = round((target_px - ltp) * lot_size, 2)
+                net_target_inr = round(gross_target_inr - chg["total_charges"], 2)
 
-            if net_target_inr <= 80.0:
-                continue
+                if net_target_inr <= 80.0:
+                    continue
 
-            # Score: directional alignment + liquidity + tight spread + ATM/1-OTM sweet spot + charge efficiency + learned weights
-            aligned = (bias == "BULLISH_CE" and opt_type == "CE") or (bias == "BEARISH_PE" and opt_type == "PE")
-            opt_learn = load_opt_learning()
-            ow = opt_learn["weights"]
-            side_w = ow.get("ce_weight", 1.0) if opt_type == "CE" else ow.get("pe_weight", 1.0)
-            mon_w = ow.get("atm_weight", 1.0) if moneyness == "ATM" else ow.get("otm_weight", 1.0)
-            score = (
-                (3.0 * ow.get("bias_alignment", 1.0) if aligned else (0.5 if bias == "NEUTRAL" else -1.5))
-                + (1.5 * mon_w if moneyness == "ATM" else (1.0 * mon_w if 0 < dist <= 100 else 0.4))
-                + (0.8 * side_w)
-                + min(math.log10(max(vol, 10)), 7.0) * 0.3
-                + (0.5 * ow.get("spread_quality", 1.0) if spread_pct <= 0.35 else -0.5)
-                + (1.0 - (chg["total_charges"] / max(gross_target_inr, 1.0))) * 1.2 * ow.get("charge_efficiency", 1.0)
-            )
+                aligned = (bias == "BULLISH_CE" and opt_type == "CE") or (bias == "BEARISH_PE" and opt_type == "PE")
+                side_w = ow.get("ce_weight", 1.0) if opt_type == "CE" else ow.get("pe_weight", 1.0)
+                mon_w = ow.get("atm_weight", 1.0) if moneyness == "ATM" else ow.get("otm_weight", 1.0)
+                score = (
+                    (3.0 * ow.get("bias_alignment", 1.0) if aligned else (0.5 if bias == "NEUTRAL" else -1.5))
+                    + (1.5 * mon_w if moneyness == "ATM" else (1.0 * mon_w if 0 < dist <= 100 else 0.4))
+                    + (0.8 * side_w)
+                    + dte_bonus
+                    + min(math.log10(max(vol, 10)), 7.0) * 0.3
+                    + (0.5 * ow.get("spread_quality", 1.0) if spread_pct <= 0.45 else -0.5)
+                    + (1.0 - (chg["total_charges"] / max(gross_target_inr, 1.0))) * 1.2 * ow.get("charge_efficiency", 1.0)
+                )
 
-            contract_label = f"{symbol} {chain['expiry']} {strike} {opt_type}"
-            candidates.append({
-                "contract": contract_label,
-                "underlying": symbol,
-                "expiry": chain["expiry"],
-                "strike": strike,
-                "option_type": opt_type,
-                "moneyness": moneyness,
-                "lot_size": lot_size,
-                "lots": 1,
-                "quantity": lot_size,
-                "ltp": round(ltp, 2),
-                "lot_cost_inr": lot_cost,
-                "stop_loss": stop_px,
-                "target_price": target_px,
-                "max_loss_inr": max_loss_inr,
-                "gross_target_inr": gross_target_inr,
-                "est_charges_inr": chg["total_charges"],
-                "net_target_inr": net_target_inr,
-                "breakeven_pts": chg["breakeven_pts"],
-                "iv": round(iv, 2),
-                "oi": oi,
-                "oi_change": oi_chg,
-                "volume": vol,
-                "spread_pct": spread_pct,
-                "aligned_with_bias": aligned,
-                "score": round(score, 3),
-            })
+                contract_label = f"{symbol} {exp_str} {strike} {opt_type}"
+                candidates.append({
+                    "contract": contract_label,
+                    "underlying": symbol,
+                    "expiry": exp_str,
+                    "dte": dte,
+                    "strike": strike,
+                    "option_type": opt_type,
+                    "moneyness": moneyness,
+                    "lot_size": lot_size,
+                    "lots": 1,
+                    "quantity": lot_size,
+                    "ltp": round(ltp, 2),
+                    "lot_cost_inr": lot_cost,
+                    "stop_loss": stop_px,
+                    "target_price": target_px,
+                    "max_loss_inr": max_loss_inr,
+                    "gross_target_inr": gross_target_inr,
+                    "est_charges_inr": chg["total_charges"],
+                    "net_target_inr": net_target_inr,
+                    "breakeven_pts": chg["breakeven_pts"],
+                    "iv": round(iv, 2),
+                    "oi": oi,
+                    "oi_change": oi_chg,
+                    "volume": vol,
+                    "spread_pct": spread_pct,
+                    "aligned_with_bias": aligned,
+                    "score": round(score, 3),
+                })
 
     candidates.sort(key=lambda x: x["score"], reverse=True)
     ce_picks = [c for c in candidates if c["option_type"] == "CE"][:5]
