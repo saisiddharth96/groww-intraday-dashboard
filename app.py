@@ -305,8 +305,43 @@ class DashboardHandler(SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
+    def _send_html(self, raw: bytes, status: int = 200, extra_headers: Optional[Dict[str, str]] = None) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Cache-Control", "no-store")
+        for k, v in (extra_headers or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def _redirect(self, location: str, extra_headers: Optional[Dict[str, str]] = None) -> None:
+        self.send_response(302)
+        self.send_header("Location", location)
+        self.send_header("Cache-Control", "no-store")
+        for k, v in (extra_headers or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+
     def _check_auth(self) -> bool:
-        """Enforce HTTP Basic Auth when DASHBOARD_PASSWORD is set (for cloud deployment)."""
+        """Enforce Google OAuth 2.0 (preferred) or HTTP Basic Auth for external requests."""
+        # Allow direct internal VM localhost calls (no X-Forwarded-For proxy header)
+        is_direct_local = (not self.headers.get("X-Forwarded-For")) and (self.client_address[0] in ("127.0.0.1", "::1"))
+        if is_direct_local:
+            return True
+
+        import google_oauth
+        if google_oauth.is_enabled():
+            sess = google_oauth.verify_request_cookie(self.headers.get("Cookie"))
+            if sess:
+                return True
+            parsed = urlparse(self.path)
+            if parsed.path.startswith("/api/"):
+                self._send_json({"error": "Google OAuth login required"}, status=401)
+            else:
+                self._redirect("/auth/login")
+            return False
+
         expected_pw = (os.environ.get("DASHBOARD_PASSWORD") or "").strip()
         if not expected_pw:
             return True
@@ -326,9 +361,43 @@ class DashboardHandler(SimpleHTTPRequestHandler):
         return False
 
     def do_GET(self) -> None:
+        parsed = urlparse(self.path)
+        host_hdr = self.headers.get("X-Forwarded-Host") or self.headers.get("Host") or ""
+
+        # Public Google OAuth endpoints
+        if parsed.path == "/auth/login":
+            import google_oauth
+            self._send_html(google_oauth.render_login_html())
+            return
+        if parsed.path == "/auth/google":
+            import google_oauth
+            if not google_oauth.is_enabled():
+                self._redirect("/")
+                return
+            self._redirect(google_oauth.build_auth_url(host_hdr))
+            return
+        if parsed.path == "/auth/callback":
+            import google_oauth
+            qs = parse_qs(parsed.query)
+            err = (qs.get("error", [""])[0] or "").strip()
+            if err:
+                self._send_html(google_oauth.render_login_html(f"Google sign-in cancelled ({err})."), status=403)
+                return
+            code = (qs.get("code", [""])[0] or "").strip()
+            state = (qs.get("state", [""])[0] or "").strip()
+            ok, msg, cookie_hdr = google_oauth.exchange_code_and_create_cookie(code, state, host_hdr)
+            if not ok or not cookie_hdr:
+                self._send_html(google_oauth.render_login_html(msg), status=403)
+                return
+            self._redirect("/", {"Set-Cookie": cookie_hdr})
+            return
+        if parsed.path == "/auth/logout":
+            import google_oauth
+            self._redirect("/auth/login", {"Set-Cookie": google_oauth.clear_cookie_header(host_hdr)})
+            return
+
         if not self._check_auth():
             return
-        parsed = urlparse(self.path)
         if parsed.path == "/api/news":
             qs = parse_qs(parsed.query)
             refresh = qs.get("refresh", ["false"])[0].lower() == "true"
