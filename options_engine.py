@@ -60,12 +60,13 @@ YAHOO_INDEX_MAP = {
 }
 
 STARTING_CAPITAL_INR = 20000.0
-MAX_LOSS_PCT = 5.0
-MAX_PROFIT_PCT = 10.0
+MAX_LOSS_PCT = 10.0            # Widened from 5% -> 10% to survive 1-min option bid-ask noise
+MAX_PROFIT_PCT = 15.0          # Trailing profit floor starts at +15% (let big winners run)
 MAX_CONCURRENT_OPT_TRADES = 2  # Up to 2 concurrent NIFTY option slots on ₹20k capital
-MAX_OPT_TRADES_PER_DAY = 30    # Paper-learning mode: keep collecting labeled ML samples all session
-COOLDOWN_AFTER_LOSS_MIN = 3
-DAILY_LOSS_STOP_INR = 0.0      # 0 = disabled in paper learning mode (never stop learning mid-day)
+MAX_OPT_TRADES_PER_DAY = 6     # High-conviction cap: cuts Groww brokerage burn by ~80%
+COOLDOWN_AFTER_LOSS_MIN = 15   # 15-min cooldown after a loss to avoid chop churn
+DAILY_LOSS_STOP_INR = 0.0      # 0 = disabled in paper learning mode
+MIN_ML_WIN_PROB_PCT = 42.0     # Hard ML entry gate: veto setups below 42% win probability
 
 NSE_HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
@@ -383,9 +384,9 @@ def scan_options_setups(capital_inr: float = STARTING_CAPITAL_INR, symbol: str =
                 if vol < 500 or oi < 3000:
                     continue
 
-                # Moneyness distance from spot (wider for 7-28 DTE expiries)
+                # Focus on ATM & 1-2 strikes OTM (data: ATM 30.9% win vs far OTM 19.3%)
                 dist = (strike - spot) if opt_type == "CE" else (spot - strike)
-                if dist < -150 or dist > 450:
+                if dist < -100 or dist > 200:
                     continue
 
                 moneyness = "ATM" if abs(dist) <= 35 else ("ITM" if dist < 0 else "OTM")
@@ -751,11 +752,17 @@ def enter_option_paper_trade(allow_closed: bool = False, prefer_type: Optional[s
                 return {"entered": None, "skipped_reason": f"Post-loss cooldown ({mins_since:.1f}m / {COOLDOWN_AFTER_LOSS_MIN}m)."}
 
     scan = scan_options_setups(capital_inr=ledger["current_cash_inr"], symbol="NIFTY")
+    # Hard directional alignment gate: skip NEUTRAL coin-flips unless explicitly requested
+    if not prefer_type and scan.get("bias") == "NEUTRAL":
+        return {"entered": None, "skipped_reason": "Skipped NEUTRAL market bias (directional alignment required)."}
+
     picks = scan["top_picks"]
     if prefer_type in ("CE", "PE"):
         picks = [p for p in picks if p["option_type"] == prefer_type]
+    else:
+        picks = [p for p in picks if p.get("aligned_with_bias")]
     if not picks:
-        return {"entered": None, "skipped_reason": "No affordable liquid NIFTY option setup matched within ₹10,000."}
+        return {"entered": None, "skipped_reason": f"No directionally aligned liquid NIFTY option setup matched within ₹{ledger['current_cash_inr']:,.0f}."}
 
     best = picks[0]
     if best["lot_cost_inr"] > ledger["current_cash_inr"]:
@@ -774,6 +781,8 @@ def enter_option_paper_trade(allow_closed: bool = False, prefer_type: Optional[s
         "charge_ratio": round(best["est_charges_inr"] / max(best["gross_target_inr"], 1.0), 3),
     }
     pred_wp = round(ml_model.predict_win_prob(opt_feats) * 100.0, 1)
+    if not allow_closed and pred_wp < MIN_ML_WIN_PROB_PCT:
+        return {"entered": None, "skipped_reason": f"ML veto: {best['contract']} predicted win prob {pred_wp}% < {MIN_ML_WIN_PROB_PCT}%."}
 
     tr = {
         "id": f"OPT-{now.strftime('%Y%m%d-%H%M')}-{uuid.uuid4().hex[:4].upper()}",

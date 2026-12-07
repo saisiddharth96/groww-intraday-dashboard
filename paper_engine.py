@@ -367,7 +367,8 @@ def _quick_candidate_analyze(
     past_v = [v for v in past_v if v > 0]
     rel_vol = round(day_vol / (sum(past_v) / len(past_v)), 2) if past_v else 1.0
     turnover_cr = round((day_vol * ltp) / 1e7, 2)
-    if turnover_cr < 15.0 or rel_vol < 1.3:
+    # Data-backed filter (Sessions 1-6): RVOL >= 3.0x produced +₹1,791 edge vs -₹1,692 on <2.5x
+    if turnover_cr < 15.0 or rel_vol < 3.0:
         return None
 
     # Tight 15–60 min swing stop: below recent 20-min low or VWAP, clamped to 0.45%–1.35%
@@ -521,6 +522,9 @@ def _quick_candidate_analyze(
         "charge_ratio": round(charge_ratio, 3),
     }
     pred_win_prob = round(ml_model.predict_win_prob(ml_feats) * 100.0, 1)
+    # Hard ML entry gate: veto weak setups with < 42% calibrated win probability
+    if pred_win_prob < 42.0:
+        return None
 
     return {
         "symbol": sym,
@@ -737,8 +741,9 @@ def enter_new_quick_trades(session: GrowwSession, max_new: int = 2, allow_closed
     hhmm = now.strftime("%H:%M")
     ms = market_status_ist(now)
 
-    if not allow_closed and (not ms["is_open"] or not ("09:30" <= hhmm <= "14:45")):
-        return {"entered": [], "skipped_reason": f"Outside intraday entry window 09:30-14:45 IST (now {hhmm} IST, {ms['state']})."}
+    in_prime_window = ("10:15" <= hhmm <= "12:00") or ("13:30" <= hhmm <= "14:45")
+    if not allow_closed and (not ms["is_open"] or not in_prime_window):
+        return {"entered": [], "skipped_reason": f"Outside prime Equity MIS windows 10:15-12:00 / 13:30-14:45 IST (now {hhmm} IST, {ms['state']})."}
 
     # Daily limits check
     today_closed = [t for t in ledger["closed_trades"] if t["date"] == today]
